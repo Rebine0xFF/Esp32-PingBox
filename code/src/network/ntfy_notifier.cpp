@@ -44,7 +44,7 @@ static void _setServerStatus(NtfyServerStatus s) {
 
 static int _ntfyRequest(const char* method, const String& url, const String& body,
                          const char* title, const char* priority, const char* actions,
-                         const char* delay,
+                         const char* delay, const char* tags,
                          String& response) {
     uint32_t startMs = millis();
 
@@ -72,6 +72,7 @@ static int _ntfyRequest(const char* method, const String& url, const String& bod
     if (priority) http.addHeader("Priority", priority);
     if (actions)  http.addHeader("Actions", actions);
     if (delay)    http.addHeader("In", delay);
+    if (tags)     http.addHeader("Tags", tags);
     http.addHeader("Connection", "close");
 
     int code = (strcmp(method, "POST") == 0) ? http.POST(body) : http.GET();
@@ -105,7 +106,10 @@ static bool _doSendCallMessage(int duration_minutes, int hour, int minute, bool 
     String response;
 
     LOG_INFO("NTFY", "Sending call message (%d min)...", duration_minutes);
-    int code = _ntfyRequest("POST", url, body, "PingBox", "default", actions.c_str(), nullptr, response);
+    // Event tag read by the PC bridge (OpenRGB effects).
+    const char* eventTag = (duration_minutes <= 0) ? "pingbox-now"
+                         : (isUpdate ? "pingbox-update" : "pingbox-call");
+    int code = _ntfyRequest("POST", url, body, "PingBox", "default", actions.c_str(), nullptr, eventTag, response);
     if (code != 200) {
         _setServerStatus(NtfyServerStatus::ERROR);
         LOG_ERROR("NTFY", "Send failed, HTTP code=%d", code);
@@ -122,7 +126,7 @@ static bool _doSendEmergencyMessage() {
 
     LOG_WARN("NTFY", "Sending EMERGENCY message...");
     int code = _ntfyRequest("POST", url, "URGENCE - VIENS TOUT DE SUITE",
-                             "PingBox URGENT", "urgent", nullptr, nullptr, response);
+                             "PingBox URGENT", "urgent", nullptr, nullptr, "pingbox-urgent", response);
     if (code != 200) {
         _setServerStatus(NtfyServerStatus::ERROR);
         LOG_ERROR("NTFY", "Emergency send failed, HTTP code=%d", code);
@@ -162,7 +166,7 @@ static bool _doScheduleReadyMessage(int durationMinutes) {
 
     LOG_INFO("NTFY", "Scheduling ready reminder in %d s", delaySec);
     int code = _ntfyRequest("POST", url, "On mange maintenant.",
-                            "PingBox", "high", actions.c_str(), delayHeader, response);
+                            "PingBox", "high", actions.c_str(), delayHeader, "pingbox-ready", response);
     if (code != 200) {
         _setServerStatus(NtfyServerStatus::ERROR);
         LOG_ERROR("NTFY", "Ready schedule failed, HTTP code=%d", code);
@@ -180,7 +184,7 @@ static bool _doCancelReadyMessage() {
     String response;
 
     LOG_INFO("NTFY", "Cancelling ready reminder");
-    int code = _ntfyRequest("GET", url, "", nullptr, nullptr, nullptr, nullptr, response);
+    int code = _ntfyRequest("GET", url, "", nullptr, nullptr, nullptr, nullptr, nullptr, response);
     // 404: nothing was armed. That is a successful cancel.
     if (code != 200 && code != 404) {
         LOG_WARN("NTFY", "Ready cancel failed, HTTP code=%d", code);
