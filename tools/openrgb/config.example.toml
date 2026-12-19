@@ -1,0 +1,56 @@
+# PingBox -> OpenRGB configuration.
+# Copy this file to config.toml and edit it. Changes are picked up on the
+# next notification: no need to restart the script.
+
+[general]
+topic           = "pingbox-CHANGE_ME-appel"   # same as NTFY_TOPIC_APPEL in secrets.h
+server          = "https://ntfy.sh"
+openrgb_host    = "127.0.0.1"
+openrgb_port    = 6742
+devices         = []          # empty = all devices, or name fragments, e.g. ["Razer", "ASUS"]
+brightness      = 1.0         # global brightness, 0.0 to 1.0
+restore         = "snapshot"  # how to go back to your normal lighting afterwards:
+                              #   "snapshot" = put every device back exactly as it was
+                              #   "profile"  = load the OpenRGB profile named below
+                              #   "none"     = leave the last effect frame in place
+restore_profile = "Rainbow"   # only used when restore = "profile"
+
+# One section per notification type. The section name must match the tag sent
+# by the firmware (pingbox-<name>). Available settings:
+#   effect     : "static" | "flash" | "pulse" | "rainbow"
+#   color      : "#RRGGBB"                        (static, pulse)
+#   colors     : ["#RRGGBB", "#000000", ...]      (flash: cycles through the list)
+#   period     : seconds for one full cycle       (flash, pulse, rainbow)
+#   duration   : seconds before returning to your normal lighting
+#   brightness : 0.0 to 1.0, overrides the global value for this event
+#   min_brightness : 0.0 to 1.0, darkest point of a pulse
+#   spread     : 0.0 to 1.0, rainbow variation along each device (0 = all LEDs alike)
+
+[events.call]        # "We eat in X minutes"
+effect   = "pulse"
+color    = "#00A0FF"
+period   = 2.0
+duration = 8
+
+[events.update]      # the time changed after a pause
+effect   = "flash"
+colors   = ["#FF8000", "#000000"]
+period   = 0.8
+duration = 5
+
+[events.now]         # "We eat right now"
+effect   = "flash"
+colors   = ["#00FF40", "#000000"]
+period   = 0.5
+duration = 10
+
+[events.ready]       # the countdown is over: "We eat now"
+effect   = "rainbow"
+period   = 3.0
+duration = 15
+
+[events.urgent]      # emergency switch
+effect   = "flash"
+colors   = ["#FF0000", "#FFFFFF"]
+period   = 0.3
+duration = 30
