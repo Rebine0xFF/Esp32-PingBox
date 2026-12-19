@@ -175,6 +175,19 @@ void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection) {
     display.sendBuffer();
 }
 
+void screenInfoUpdateServoHelp() {
+    display.clearBuffer();
+
+    display.setFont(u8g2_font_profont10_tr);
+    display.drawStr(2, 10, "Servo (test)");
+    display.drawLine(0, 14, 127, 14);
+    display.drawStr(2, 28, "Tourner : +/-10 us");
+    display.drawStr(2, 40, "Clic    : noter IN/OUT");
+    display.drawStr(2, 52, "Long    : quitter");
+
+    display.sendBuffer();
+}
+
 void screenInfoUpdate() {
     display.clearBuffer();
     _drawContent();

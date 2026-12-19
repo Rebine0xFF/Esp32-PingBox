@@ -106,6 +106,38 @@ void screenMainUpdateMenu(const char* const* categoryNames, int categoryCount, i
     display.sendBuffer();
 }
 
+void screenMainUpdateServoCalibration(int pulseUs, int storedInUs, int storedOutUs, bool nextIsOut) {
+    char line[24];
+
+    display.clearBuffer();
+    display.setFontMode(1);
+
+    // Title
+    display.setFont(u8g2_font_6x10_tr);
+    display.drawStr(0, 9, "Calibration servo");
+    display.drawLine(0, 12, 127, 12);
+
+    // Current pulse width, large and centered
+    snprintf(line, sizeof(line), "%d us", pulseUs);
+    display.setFont(u8g2_font_profont22_tr);
+    display.drawStr((128 - display.getStrWidth(line)) / 2, 36, line);
+
+    // Stored values; ">" marks the slot the next click will overwrite
+    display.setFont(u8g2_font_6x10_tr);
+    snprintf(line, sizeof(line), "%cIN  %d", nextIsOut ? ' ' : '>', storedInUs);
+    display.drawStr(0, 52, line);
+    snprintf(line, sizeof(line), "%cOUT %d", nextIsOut ? '>' : ' ', storedOutUs);
+    display.drawStr(0, 63, line);
+
+    // Hints, right-aligned
+    const char* hintClick = "clic: noter";
+    const char* hintHold  = "long: quitter";
+    display.drawStr(128 - display.getStrWidth(hintClick), 52, hintClick);
+    display.drawStr(128 - display.getStrWidth(hintHold), 63, hintHold);
+
+    display.sendBuffer();
+}
+
 
 
 // ------------------------------------------------------------

@@ -23,11 +23,29 @@ static void _pwmWriteDuty(uint32_t duty) {
     #endif
 }
 
+// Converts a pulse width (us) to a 16-bit LEDC duty for the 20 ms period.
+static void _writePulseUs(int pulseUs) {
+    uint32_t duty = (uint32_t)((uint64_t)pulseUs * ((1UL << SERVO_PWM_BITS) - 1)
+                               / (1000000UL / SERVO_PWM_FREQ_HZ));
+    _pwmWriteDuty(duty);
+    _signalOn = true;
+}
+
 // ------------------------------------------------------------
 //  Flag motion tuning (module-local on purpose: only this file uses them).
 //  The SG90 has no position feedback, so safety relies on bounded drive
 //  time: slow stepped moves, a short settle hold, then the PWM is cut.
 // ------------------------------------------------------------
+// Virtual positions used by the flag logic: 0 = flag down, 180 = flag up.
+// They are mapped to SERVO_PULSE_IN_US / SERVO_PULSE_OUT_US (config.h).
+static constexpr int SERVO_POS_IN  = 0;
+static constexpr int SERVO_POS_OUT = 180;
+
+// Absolute safety limits for raw pulses (calibration mode only).
+static constexpr int      SERVO_PULSE_ABS_MIN_US = 500;
+static constexpr int      SERVO_PULSE_ABS_MAX_US = 2500;
+static constexpr uint32_t CALIB_HOLD_MS          = 1500;   // calibration: cut the signal after this idle time
+
 static constexpr int      FLAG_MOVE_STEP_DEG       = 2;      // degrees per step for raise/lower
 static constexpr uint32_t FLAG_MOVE_STEP_MS        = 15;     // ~130 deg/s
 static constexpr uint32_t FLAG_SETTLE_MS           = 300;    // keep the signal after the last step
@@ -44,6 +62,10 @@ static uint32_t    _stepMs        = FLAG_MOVE_STEP_MS;
 static uint32_t    _lastStepMs    = 0;
 static uint32_t    _settleStartMs = 0;
 static uint32_t    _driveStartMs  = 0;
+static bool        _calibrating      = false;   // the calibration menu is driving the servo
+static bool        _rawWritten       = false;   // a raw calibration pulse was sent
+static int         _rawPulseUs       = 0;       // last raw calibration pulse
+static uint32_t    _calibLastWriteMs = 0;
 
 
 void servoControlInit() {
@@ -74,18 +96,15 @@ void servoControlSetPosition(int degrees) {
     // Servo output disabled at build time: never touch the pin.
     if (!ENABLE_SERVO) return;
 
-    // Bound the degrees between our defined minimum and maximum limits
+    // Bound the virtual position between the flag-down and flag-up limits.
     if (degrees < SERVO_POS_IN) degrees = SERVO_POS_IN;
     if (degrees > SERVO_POS_OUT) degrees = SERVO_POS_OUT;
 
-    // Map degrees (0-180) to a pulse width, then to a 16-bit LEDC duty
-    // for the 20 ms servo period.
-    uint32_t pulseUs = SERVO_PULSE_MIN_US
-                     + (uint32_t)(SERVO_PULSE_MAX_US - SERVO_PULSE_MIN_US) * degrees / 180;
-    uint32_t duty = (uint32_t)((uint64_t)pulseUs * ((1UL << SERVO_PWM_BITS) - 1)
-                               / (1000000UL / SERVO_PWM_FREQ_HZ));
-    _pwmWriteDuty(duty);
-    _signalOn = true;
+    // Map the virtual position to a pulse between the calibrated IN and OUT
+    // pulses (works for either direction of rotation).
+    int pulseUs = SERVO_PULSE_IN_US
+                + (int)(((long)(SERVO_PULSE_OUT_US - SERVO_PULSE_IN_US) * degrees) / 180);
+    _writePulseUs(pulseUs);
 }
 
 void servoControlDetach() {
@@ -117,7 +136,9 @@ static void _beginMove(int target, int stepDeg, uint32_t stepMs) {
 void servoFlagLower() {
     if (!_flagUp) return;   // already down (or on its way down)
 
-    _flagUp        = false;
+    _flagUp = false;
+    if (_calibrating) return;   // motion is frozen: handled when calibration ends
+
     LOG_INFO("SERVO", "Flag: lowering");
     _beginMove(SERVO_POS_IN, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
 }
@@ -127,11 +148,22 @@ void servoFlagAcknowledged() {
     if (_flagUp) return;
 
     _flagUp = true;
+    if (_calibrating) return;   // motion is frozen: handled when calibration ends
+
     LOG_INFO("SERVO", "Flag: raising");
     _beginMove(SERVO_POS_OUT, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
 }
 
 void servoControlUpdate() {
+    if (_calibrating) {
+        // Calibration: no flag motion. Cut the signal after a short idle time
+        // so a stalled servo is never driven for long.
+        if (_signalOn && (millis() - _calibLastWriteMs) > CALIB_HOLD_MS) {
+            servoControlDetach();
+        }
+        return;
+    }
+
     if (_phase == MotionPhase::IDLE) return;
 
     uint32_t now = millis();
@@ -172,4 +204,47 @@ void servoControlUpdate() {
 
 bool servoControlIsBusy() {
     return _phase != MotionPhase::IDLE;
+}
+
+// ------------------------------------------------------------
+//  Calibration support
+// ------------------------------------------------------------
+
+int servoControlSetPulseUs(int pulseUs) {
+    if (pulseUs < SERVO_PULSE_ABS_MIN_US) pulseUs = SERVO_PULSE_ABS_MIN_US;
+    if (pulseUs > SERVO_PULSE_ABS_MAX_US) pulseUs = SERVO_PULSE_ABS_MAX_US;
+    if (!ENABLE_SERVO) return pulseUs;
+
+    _writePulseUs(pulseUs);
+    _rawWritten       = true;
+    _rawPulseUs       = pulseUs;
+    _calibLastWriteMs = millis();
+    return pulseUs;
+}
+
+void servoControlCalibrationBegin() {
+    _calibrating = true;
+    _rawWritten  = false;
+    _phase       = MotionPhase::IDLE;   // freeze any move in progress
+}
+
+void servoControlCalibrationEnd() {
+    if (!_calibrating) return;
+    _calibrating = false;
+
+    if (_rawWritten) {
+        // Estimate the virtual position from the last test pulse.
+        int span = SERVO_PULSE_OUT_US - SERVO_PULSE_IN_US;
+        int deg  = (span != 0) ? (int)(((long)(_rawPulseUs - SERVO_PULSE_IN_US) * 180) / span) : 0;
+        if (deg < SERVO_POS_IN) deg = SERVO_POS_IN;
+        if (deg > SERVO_POS_OUT) deg = SERVO_POS_OUT;
+        _posDeg = deg;
+    }
+
+    // Move the flag to the position matching its logical state.
+    _beginMove(_flagUp ? SERVO_POS_OUT : SERVO_POS_IN, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
+}
+
+bool servoFlagIsUp() {
+    return _flagUp;
 }

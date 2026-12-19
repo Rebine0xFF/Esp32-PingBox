@@ -40,18 +40,18 @@
 #define PIN_LED_BTN         4
 
 // ------------------------------------------------------------
-//  SERVO POSITIONS (degrees, 0–180)
+//  SERVO POSITIONS (pulse width in microseconds)
 // ------------------------------------------------------------
 
 #define ENABLE_SERVO 1
 
-constexpr int SERVO_POS_IN    = 20;
-constexpr int SERVO_POS_OUT   = 160;
-
-// Pulse widths mapped to 0 and 180 "virtual" degrees. Kept narrower than
-// the SG90 datasheet range on purpose, to stay clear of the mechanical stops.
-constexpr int SERVO_PULSE_MIN_US = 800;
-constexpr int SERVO_PULSE_MAX_US = 2100;
+// A servo is steered by a pulse repeated every 20 ms (50 Hz). The pulse WIDTH
+// sets the angle: a wider pulse turns the horn further to one side.
+// 1000 us = 1 ms, and roughly 10 us per degree on an SG90.
+// Find these two values with the on-device calibration tool
+// (menu > Servo (test)), then copy them here.
+constexpr int SERVO_PULSE_IN_US  = 944;    // flag down (rest position)
+constexpr int SERVO_PULSE_OUT_US = 1956;   // flag raised
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////
 

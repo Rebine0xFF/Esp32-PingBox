@@ -12,6 +12,7 @@
 #include "network/time_manager.h"
 #include "network/ntfy_notifier.h"
 #include "menu/menu_controller.h"
+#include "menu/servo_calibration.h"
 #include "config.h"
 #include "utils/logger.h"
 
@@ -65,6 +66,8 @@ void loop() {
         LOG_INFO("MAIN", "Power button pressed, initiating shutdown sequence...");
 
         // 0. Bring the flag back down and let the move finish before cutting power.
+        // If the calibration menu is open, hand the servo back first.
+        servoControlCalibrationEnd();
         servoFlagLower();
         uint32_t servoWaitStartMs = millis();
         while (servoControlIsBusy() && (millis() - servoWaitStartMs) < 3000) {
@@ -223,12 +226,21 @@ void loop() {
     // ------------------------------------------------------------
     //  Menu system: opens/closes on PIN_SW_MENU, blocked from opening
     //  while a call is running/paused or the emergency latch is tripped.
-    //  TODO : add Screen rendering
     // ------------------------------------------------------------
     bool menuEntryBlocked = (_callState != LoopCallState::IDLE) || _emergencyActive;
+    static int _durationBeforeMenu = 0;
     bool menuActiveBeforeUpdate = menuIsActive();
     menuControllerUpdate(menuEntryBlocked, _emergencyActive);
+    if (!menuActiveBeforeUpdate && menuIsActive()) {
+        // The menu is about to use the encoder: remember the wheel value.
+        _durationBeforeMenu = encoderDuration;
+    }
     if (menuActiveBeforeUpdate && !menuIsActive()) {
+        // Rotating in the menu changed the raw encoder count: restore the
+        // duration that was selected before opening the menu.
+        encoderSetMinutes(_durationBeforeMenu);
+        encoderDuration = _durationBeforeMenu;
+        wheelDuration   = _durationBeforeMenu;
         _forceMainRedraw = true;
         _forceInfoRedraw = true;
     }
@@ -273,20 +285,34 @@ void loop() {
         _forceMainRedraw = false;
     }
 
+    static bool menuWasActiveForInfo = false;
     if (menuIsActive()) {
         static int  lastMenuSelected    = -1;
         static bool lastMenuListFocused = true;
 
-        // Triggers screen_info separately from screen_main: it must only
-        // refresh on a state TRANSITION (entering the list or entering a
-        // category), never while merely browsing the list with the encoder.
+        // screen_info refreshes on state transitions only, never while
+        // merely browsing the list with the encoder.
         static MenuState lastMenuStateForInfo = MenuState::OFF;
+        static uint32_t lastCalibVersion = 0;
 
         bool listFocused = menuIsListFocused();
         int  selected    = menuGetSelectedIndex();
         MenuState state  = menuGetState();
 
-        if (selected != lastMenuSelected || listFocused != lastMenuListFocused) {
+        if (state == MenuState::SERVO_CONTROL) {
+            // The calibration view replaces the category list on the fast screen.
+            uint32_t calibVersion = servoCalibrationGetVersion();
+            if (state != lastMenuStateForInfo || calibVersion != lastCalibVersion) {
+                screenMainUpdateServoCalibration(servoCalibrationGetPulseUs(),
+                                                 servoCalibrationGetStoredInUs(),
+                                                 servoCalibrationGetStoredOutUs(),
+                                                 servoCalibrationNextIsOut());
+                lastCalibVersion = calibVersion;
+            }
+            // Force the list to be redrawn when we return to it.
+            lastMenuSelected = -1;
+        } else if (selected != lastMenuSelected || listFocused != lastMenuListFocused
+                   || !menuWasActiveForInfo) {
             static const char* categoryNames[(int)MenuCategory::COUNT];
             for (int i = 0; i < (int)MenuCategory::COUNT; i++) {
                 categoryNames[i] = menuGetCategoryName(i);
@@ -296,10 +322,18 @@ void loop() {
             lastMenuListFocused = listFocused;
         }
 
-        if (state != lastMenuStateForInfo) {
-            screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
+        if (state != lastMenuStateForInfo || !menuWasActiveForInfo) {
+            if (state == MenuState::SERVO_CONTROL) {
+                screenInfoUpdateServoHelp();
+            } else {
+                screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
+            }
             lastMenuStateForInfo = state;
         }
+        menuWasActiveForInfo = true;
+    } else {
+        // Reopening the menu is a fresh transition even if its state is LIST.
+        menuWasActiveForInfo = false;
     }
 
     // ------------------------------------------

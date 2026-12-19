@@ -11,3 +11,17 @@ bool servoControlIsBusy();
 // An acknowledgment arrived: raise the flag.
 void servoFlagAcknowledged();
 void servoFlagLower();
+
+// Raw pulse width in microseconds, used by the calibration menu only.
+// Clamped to an absolute safe range; returns the value actually applied.
+int servoControlSetPulseUs(int pulseUs);
+
+// Calibration mode: freezes the flag motion while the menu drives the servo.
+void servoControlCalibrationBegin();
+
+// Leaves calibration mode and moves the flag to the position matching its
+// logical state (up or down). Safe to call when not calibrating.
+void servoControlCalibrationEnd();
+
+// True when the flag is up (or on its way up).
+bool servoFlagIsUp();

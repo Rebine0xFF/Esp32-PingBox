@@ -1,6 +1,7 @@
 #include "menu/menu_controller.h"
 #include "input/encoder.h"
 #include "input/buttons.h"
+#include "menu/servo_calibration.h"
 #include "utils/logger.h"
 #include <Arduino.h>
 
@@ -68,7 +69,7 @@ void menuControllerInit() {
     _selectedIndex = 0;
 }
 
-void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
+static void _menuControllerStep(bool entryBlocked, bool emergencyActive) {
     // Emergency force-close the menu from any state.
     if (_state != MenuState::OFF && emergencyActive) {
         LOG_WARN("MENU", "Emergency triggered, force-closing menu");
@@ -113,10 +114,27 @@ void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
         // Inside a category: rotation/click handling specific to that
         // category is delegated to its own module (TODO).
         // Only the shared "return to list" gesture is handled here.
+        if (_state == MenuState::SERVO_CONTROL) {
+            servoCalibrationUpdate(encoderConsumeDelta(), click == EncClickEvent::SHORT_CLICK);
+        }
+
         if (click == EncClickEvent::LONG_PRESS) {
             _state = MenuState::LIST;
             LOG_INFO("MENU", "Returned to menu list at index %d", _selectedIndex);
         }
+    }
+}
+
+void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
+    MenuState before = _state;
+    _menuControllerStep(entryBlocked, emergencyActive);
+
+    // Enter/exit hooks for the servo calibration, whatever caused the
+    // transition (click, long press, menu switch or emergency).
+    if (before != MenuState::SERVO_CONTROL && _state == MenuState::SERVO_CONTROL) {
+        servoCalibrationEnter();
+    } else if (before == MenuState::SERVO_CONTROL && _state != MenuState::SERVO_CONTROL) {
+        servoCalibrationExit();
     }
 }
 
