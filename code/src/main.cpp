@@ -12,6 +12,7 @@
 #include "network/time_manager.h"
 #include "network/ntfy_notifier.h"
 #include "menu/menu_controller.h"
+#include "menu/menu_content.h"
 #include "config.h"
 #include "utils/logger.h"
 
@@ -272,15 +273,20 @@ void loop() {
         _forceMainRedraw = false;
     }
 
+    // Menu rendering cache. Declared outside the block so it can be reset
+    // while the menu is closed; otherwise reopening the menu with the cursor
+    // on the same entry would not redraw anything.
+    static int         lastMenuSelected     = -1;
+    static bool        lastMenuListFocused  = true;
+    static MenuState   lastMenuStateForInfo = MenuState::OFF;
+    static uint32_t    lastLiveRefreshMs    = 0;
+    static MenuContent lastLiveContent;
+
+    // The info screen uses slow software I2C: live categories are refreshed
+    // at a low rate and only redrawn when their text actually changed.
+    constexpr uint32_t MENU_LIVE_REFRESH_MS = 2000;
+
     if (menuIsActive()) {
-        static int  lastMenuSelected    = -1;
-        static bool lastMenuListFocused = true;
-
-        // Triggers screen_info separately from screen_main: it must only
-        // refresh on a state TRANSITION (entering the list or entering a
-        // category), never while merely browsing the list with the encoder.
-        static MenuState lastMenuStateForInfo = MenuState::OFF;
-
         bool listFocused = menuIsListFocused();
         int  selected    = menuGetSelectedIndex();
         MenuState state  = menuGetState();
@@ -295,10 +301,29 @@ void loop() {
             lastMenuListFocused = listFocused;
         }
 
+        // The info screen is refreshed on a state TRANSITION (entering the
+        // list or a category), never while merely browsing the list.
         if (state != lastMenuStateForInfo) {
-            screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
             lastMenuStateForInfo = state;
+            lastLiveContent.lineCount = 0;                      // force a redraw
+            lastLiveRefreshMs = millis() - MENU_LIVE_REFRESH_MS; // refresh is due now
+            if (!menuContentIsLive(state)) {
+                screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
+            }
         }
+
+        if (menuContentIsLive(state) && (millis() - lastLiveRefreshMs >= MENU_LIVE_REFRESH_MS)) {
+            lastLiveRefreshMs = millis();
+            MenuContent content;
+            if (menuContentBuild(state, content) && !menuContentEquals(content, lastLiveContent)) {
+                screenInfoUpdateMenuContent(content);
+                lastLiveContent = content;
+            }
+        }
+    } else {
+        lastMenuSelected     = -1;
+        lastMenuListFocused  = true;
+        lastMenuStateForInfo = MenuState::OFF;
     }
 
     // ------------------------------------------
