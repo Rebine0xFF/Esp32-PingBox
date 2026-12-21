@@ -1,6 +1,9 @@
 #include "menu/menu_controller.h"
 #include "input/encoder.h"
 #include "input/buttons.h"
+#include "actuators/servo_control.h"
+#include "storage/settings.h"
+#include "storage/stats.h"
 #include "utils/logger.h"
 #include <Arduino.h>
 
@@ -20,6 +23,12 @@ static const uint32_t LONG_PRESS_MS = 600;
 static bool     _encSwWasDown      = false;
 static uint32_t _encSwDownSinceMs  = 0;
 static bool     _longPressConsumed = false;
+
+// Category-specific state
+static int  _displayRow  = 0;       // 0 = main screen, 1 = info screen
+static int  _resetChoice = 0;       // 0 = cancel, 1 = confirm
+static bool _resetDone   = false;
+static bool _servoWasUp  = false;   // flag state to restore when leaving the servo test
 
 enum class EncClickEvent { NONE, SHORT_CLICK, LONG_PRESS };
 
@@ -61,6 +70,78 @@ static MenuState _stateForCategory(int index) {
     }
 }
 
+// Single place where the menu state changes, so entry/exit actions can never be skipped.
+static void _setState(MenuState next) {
+    if (next == _state) return;
+    MenuState previous = _state;
+
+    // Exit actions
+    if (previous == MenuState::DISPLAY_SETTINGS) {
+        settingsSave();
+    }
+    if (previous == MenuState::SERVO_CONTROL) {
+        // Put the flag back where it was before the test (a real ack may have raised it).
+        if (_servoWasUp) servoFlagAcknowledged(); else servoFlagLower();
+    }
+
+    _state = next;
+
+    // Entry actions
+    if (next == MenuState::DISPLAY_SETTINGS) {
+        _displayRow = 0;
+    }
+    if (next == MenuState::SERVO_CONTROL) {
+        _servoWasUp = servoFlagIsUp();
+    }
+    if (next == MenuState::RESET_CONFIRM) {
+        _resetChoice = 0;       // safe default: cancel
+        _resetDone   = false;
+    }
+}
+
+// Input handling inside a category. The encoder delta is consumed on every call,
+// whatever the category, so rotation never leaks into the list cursor later.
+static void _handleCategoryInput(EncClickEvent click) {
+    int delta = encoderConsumeDelta();
+
+    switch (_state) {
+        case MenuState::DISPLAY_SETTINGS: {
+            if (delta != 0) {
+                ScreenId id = (_displayRow == 0) ? ScreenId::MAIN : ScreenId::INFO;
+                settingsSetContrastLevel(id, settingsGetContrastLevel(id) + delta);
+            }
+            if (click == EncClickEvent::SHORT_CLICK) {
+                _displayRow = (_displayRow + 1) % 2;
+            }
+            break;
+        }
+        case MenuState::SERVO_CONTROL: {
+            // Ignore clicks while the flag is moving.
+            if (click == EncClickEvent::SHORT_CLICK && !servoControlIsBusy()) {
+                if (servoFlagIsUp()) servoFlagLower(); else servoFlagAcknowledged();
+            }
+            break;
+        }
+        case MenuState::RESET_CONFIRM: {
+            if (_resetDone) break;
+            if (delta > 0) _resetChoice = 1;
+            else if (delta < 0) _resetChoice = 0;
+
+            if (click == EncClickEvent::SHORT_CLICK) {
+                if (_resetChoice == 1) {
+                    statsReset();
+                    _resetDone = true;
+                } else {
+                    _setState(MenuState::LIST);
+                }
+            }
+            break;
+        }
+        default:
+            break;   // read-only categories
+    }
+}
+
 // ------------------------------------------------------------
 
 void menuControllerInit() {
@@ -72,7 +153,7 @@ void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
     // Emergency force-close the menu from any state.
     if (_state != MenuState::OFF && emergencyActive) {
         LOG_WARN("MENU", "Emergency triggered, force-closing menu");
-        _state = MenuState::OFF;
+        _setState(MenuState::OFF);
         return;
     }
 
@@ -83,7 +164,7 @@ void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
             // Resync so unrelated rotation that happened while the menu was
             // closed doesn't produce a spurious cursor jump on entry.
             encoderResyncMenuDelta();
-            _state = MenuState::LIST;
+            _setState(MenuState::LIST);
             LOG_INFO("MENU", "Menu opened, cursor at index %d", _selectedIndex);
         }
         return;
@@ -92,7 +173,7 @@ void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
     // Menu is open (any state other than OFF) from here on.
     if (menuSwitchPressed) {
         LOG_INFO("MENU", "Menu closed via switch");
-        _state = MenuState::OFF;
+        _setState(MenuState::OFF);
         return;
     }
 
@@ -105,16 +186,16 @@ void menuControllerUpdate(bool entryBlocked, bool emergencyActive) {
             _selectedIndex = (_selectedIndex + (delta > 0 ? 1 : -1) + count) % count;
         }
         if (click == EncClickEvent::SHORT_CLICK) {
-            _state = _stateForCategory(_selectedIndex);
+            _setState(_stateForCategory(_selectedIndex));
             LOG_INFO("MENU", "Entered category %d", _selectedIndex);
         }
         // A long press on the list itself has no effect
     } else {
-        // Inside a category: rotation/click handling specific to that
-        // category is delegated to its own module (TODO).
-        // Only the shared "return to list" gesture is handled here.
-        if (click == EncClickEvent::LONG_PRESS) {
-            _state = MenuState::LIST;
+        _handleCategoryInput(click);
+
+        // Shared "return to list" gesture (the handler may already have left the category).
+        if (click == EncClickEvent::LONG_PRESS && _state != MenuState::LIST) {
+            _setState(MenuState::LIST);
             LOG_INFO("MENU", "Returned to menu list at index %d", _selectedIndex);
         }
     }
@@ -129,3 +210,7 @@ const char* menuGetCategoryName(int index) {
     if (index < 0 || index >= (int)MenuCategory::COUNT) return "";
     return _categoryNames[index];
 }
+
+int  menuGetDisplayRow()  { return _displayRow; }
+int  menuGetResetChoice() { return _resetChoice; }
+bool menuIsResetDone()    { return _resetDone; }
