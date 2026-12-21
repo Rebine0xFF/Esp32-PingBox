@@ -1,5 +1,6 @@
 #include "network/ntfy_notifier.h"
 #include "config.h"
+#include "storage/stats.h"
 #include "utils/logger.h"
 #include "secrets.h"
 #include <HTTPClient.h>
@@ -33,6 +34,9 @@ static SemaphoreHandle_t _mutex = nullptr;
 
 // Lock-free server status flag: written by the worker, read by the UI thread.
 static std::atomic<int> _serverStatus{(int)NtfyServerStatus::PAUSED};
+
+// True while the worker is executing a request (written by the worker, read by the UI thread).
+static std::atomic<bool> _workerBusy{false};
 
 static void _setServerStatus(NtfyServerStatus s) {
     _serverStatus.store((int)s, std::memory_order_relaxed);
@@ -334,6 +338,8 @@ static void _ntfyTask(void*) {
         }
         xSemaphoreGive(_mutex);
 
+        _workerBusy.store(doSend || doCancel || doArmExtend || doArmOpen);
+
         if (doSend) {
             // A fresh send supersedes any ack still open for the previous message.
             _ackStreamClose();
@@ -362,6 +368,12 @@ static void _ntfyTask(void*) {
                     LOG_WARN("NTFY", "Send failed, retrying once after a short delay");
                     vTaskDelay(pdMS_TO_TICKS(2000));
                     sent = _doSendCallMessage(duration, hour, minute, isUpdate);
+                }
+
+                if (sent) {
+                    statsIncrement(StatId::MESSAGES_SENT);
+                } else {
+                    statsIncrement(StatId::SEND_FAILURES);
                 }
 
                 // Schedule only after the announcement itself succeeded, and
@@ -464,6 +476,7 @@ static void _ntfyTask(void*) {
             }
         }
 
+        _workerBusy.store(false);
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
@@ -544,4 +557,12 @@ bool ntfyCheckAndClearAck() {
 
 NtfyServerStatus ntfyGetServerStatus() {
     return (NtfyServerStatus)_serverStatus.load(std::memory_order_relaxed);
+}
+
+bool ntfyIsBusy() {
+    bool queued = false;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    queued = _shared.sendRequested || _shared.cancelReadyRequested || _shared.armAckRequested;
+    xSemaphoreGive(_mutex);
+    return queued || _workerBusy.load(std::memory_order_relaxed);
 }

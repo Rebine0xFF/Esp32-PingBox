@@ -173,3 +173,7 @@ void servoControlUpdate() {
 bool servoControlIsBusy() {
     return _phase != MotionPhase::IDLE;
 }
+
+bool servoFlagIsUp() {
+    return _flagUp;
+}

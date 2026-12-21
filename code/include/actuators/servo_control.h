@@ -11,3 +11,6 @@ bool servoControlIsBusy();
 // An acknowledgment arrived: raise the flag.
 void servoFlagAcknowledged();
 void servoFlagLower();
+
+// True once a raise was requested (logical state, not a measured position).
+bool servoFlagIsUp();

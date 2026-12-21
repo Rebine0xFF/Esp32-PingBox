@@ -37,3 +37,7 @@ void ntfyListenForReadyAck();
 bool ntfyCheckAndClearAck();
 
 NtfyServerStatus ntfyGetServerStatus();
+
+// True while the background worker is running a network operation, or has
+// one queued. Used to avoid flash writes (NVS) during network activity.
+bool ntfyIsBusy();
