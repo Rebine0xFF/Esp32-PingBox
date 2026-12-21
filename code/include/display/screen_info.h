@@ -12,3 +12,4 @@ void screenInfoUpdateEmergency();
 void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection);
 void screenInfoUpdateMenuContent(const MenuContent& content);
 void screenInfoSleep();
+void screenInfoSetContrast(uint8_t value);   // 0..255

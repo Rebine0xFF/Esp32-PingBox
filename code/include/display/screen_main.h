@@ -15,3 +15,4 @@ void screenMainInit();
 void screenMainUpdate(int duration_minutes, int current_hour, int current_minute, CallState callState);
 void screenMainUpdateMenu(const char* const* categoryNames, int categoryCount, int selectedIndex, bool listFocused);
 void screenMainSleep();
+void screenMainSetContrast(uint8_t value);   // 0..255

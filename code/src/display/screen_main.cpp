@@ -99,7 +99,7 @@ void screenMainUpdateMenu(const char* const* categoryNames, int categoryCount, i
         display.drawBox(0, 54, 128, 10);
         display.setDrawColor(0);
         display.setFont(u8g2_font_4x6_tr);
-        display.drawStr(8, 61, "Attente de selection");
+        display.drawStr(8, 61, "Appui long : retour");
         display.setDrawColor(1);
     }
 
@@ -129,6 +129,10 @@ void screenMainInit() {
 void screenMainSleep() {
     display.clearDisplay();
     display.setPowerSave(1);
+}
+
+void screenMainSetContrast(uint8_t value) {
+    display.setContrast(value);
 }
 
 

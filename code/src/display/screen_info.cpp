@@ -26,6 +26,10 @@ void screenInfoSleep() {
     display.setPowerSave(1); // Turn off the OLED panel to save power
 }
 
+void screenInfoSetContrast(uint8_t value) {
+    display.setContrast(value);
+}
+
 void screenInfoUpdateEmergency() {
     display.clearBuffer();
 
@@ -175,19 +179,62 @@ void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection) {
     display.sendBuffer();
 }
 
+// Draws "label + value bar + number" on one row. Uses the current draw color so
+// it also works on a highlighted (inverted) row.
+static void _drawBarRow(int baselineY, const char* label, int level) {
+    const int barX = 66;
+    const int barW = 46;
+    const int barH = 5;
+    const int barY = baselineY - 6;
+    int fill = (level * (barW - 2)) / MENU_BAR_MAX;
+
+    display.drawStr(2, baselineY, label);
+    display.drawFrame(barX, barY, barW, barH);
+    if (fill > 0) {
+        display.drawBox(barX + 1, barY + 1, fill, barH - 2);
+    }
+
+    char number[4];
+    snprintf(number, sizeof(number), "%d", level);
+    display.drawStr(126 - display.getStrWidth(number), baselineY, number);
+}
+
 void screenInfoUpdateMenuContent(const MenuContent& content) {
     display.clearBuffer();
     display.setFontMode(1);
+    display.setDrawColor(1);
 
     // Title and separator line
     display.setFont(u8g2_font_6x10_tr);
     display.drawStr(2, 9, content.title);
     display.drawLine(0, 12, 127, 12);
 
-    // Up to 6 lines, 8 px apart (baselines 22..62)
+    // Content rows, 8 px apart (baselines 22..62)
     display.setFont(u8g2_font_5x7_tr);
     for (int i = 0; i < content.lineCount; i++) {
-        display.drawStr(2, 22 + i * 8, content.lines[i]);
+        int y = 22 + i * 8;
+        MenuLineStyle style = content.styles[i];
+        bool highlighted = (style == MenuLineStyle::HIGHLIGHT || style == MenuLineStyle::BAR_HIGHLIGHT);
+        bool isBar       = (style == MenuLineStyle::BAR       || style == MenuLineStyle::BAR_HIGHLIGHT);
+
+        if (highlighted) {
+            display.setDrawColor(1);
+            display.drawBox(0, y - 7, 128, 9);
+        }
+        display.setDrawColor(highlighted ? 0 : 1);
+
+        if (isBar) {
+            _drawBarRow(y, content.lines[i], content.barLevels[i]);
+        } else {
+            display.drawStr(2, y, content.lines[i]);
+        }
+    }
+
+    // Optional footer hint
+    display.setDrawColor(1);
+    if (content.hint != nullptr) {
+        display.setFont(u8g2_font_4x6_tr);
+        display.drawStr(2, 63, content.hint);
     }
 
     display.sendBuffer();
