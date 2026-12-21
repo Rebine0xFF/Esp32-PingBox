@@ -1,4 +1,5 @@
 #pragma once
+#include "menu/menu_content.h"
 
 // ============================================================
 //  Screen Info — Software I²C (slow)
@@ -9,4 +10,5 @@ void screenInfoInit();
 void screenInfoUpdate();
 void screenInfoUpdateEmergency();
 void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection);
+void screenInfoUpdateMenuContent(const MenuContent& content);
 void screenInfoSleep();

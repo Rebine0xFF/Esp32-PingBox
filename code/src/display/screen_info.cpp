@@ -175,6 +175,24 @@ void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection) {
     display.sendBuffer();
 }
 
+void screenInfoUpdateMenuContent(const MenuContent& content) {
+    display.clearBuffer();
+    display.setFontMode(1);
+
+    // Title and separator line
+    display.setFont(u8g2_font_6x10_tr);
+    display.drawStr(2, 9, content.title);
+    display.drawLine(0, 12, 127, 12);
+
+    // Up to 6 lines, 8 px apart (baselines 22..62)
+    display.setFont(u8g2_font_5x7_tr);
+    for (int i = 0; i < content.lineCount; i++) {
+        display.drawStr(2, 22 + i * 8, content.lines[i]);
+    }
+
+    display.sendBuffer();
+}
+
 void screenInfoUpdate() {
     display.clearBuffer();
     _drawContent();
