@@ -80,8 +80,8 @@ void loop() {
         // 2. Turn off LED
         digitalWrite(PIN_LED_BTN, LOW);
 
-        // 3. Configure wakeup source on GPIO 13 (LOW level)
-        esp_sleep_enable_ext0_wakeup(GPIO_NUM_13, 0);
+        // 3. Configure wakeup source on the power switch pin (LOW level)
+        esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_SW_POWER, 0);
         
         LOG_INFO("MAIN", "Entering deep sleep now. Good night!");
         Serial.flush();
@@ -91,8 +91,8 @@ void loop() {
     }
 
     // ------------------------------------------------------------
-    //  Call countdown: driven by the real clock and independent of Discord acks.
-    //  Discord acknowledgments update the "last action" display only.
+    //  Call countdown: driven by the real clock and independent of ntfy acks.
+    //  ntfy acknowledgments update the "last action" display only.
     // ------------------------------------------------------------
     enum class LoopCallState { IDLE, RUNNING, PAUSED };
     static LoopCallState _callState = LoopCallState::IDLE;
@@ -100,8 +100,8 @@ void loop() {
     static uint32_t _callStartMs = 0;   // guards against near-instant completion at a minute boundary
 
     // Set when the send button is pressed while WiFi/NTP aren't ready yet.
-    // The actual Discord call is retried every loop() until both are ready.
-    static bool _discordSendPending  = false;
+    // The actual ntfy send is retried every loop() until both are ready.
+    static bool _sendPending  = false;
     static int  _pendingSendDuration = 0;
     static bool _pendingIsUpdate     = false;
 
@@ -126,7 +126,7 @@ void loop() {
         LOG_WARN("MAIN", "EMERGENCY switch triggered!");
 
         _callState = LoopCallState::IDLE;   // drop any countdown, it is not resumed
-        _discordSendPending = false;
+        _sendPending = false;
 
         digitalWrite(PIN_LED_BTN, LOW);
         screenInfoUpdateEmergency();
@@ -176,7 +176,7 @@ void loop() {
                 renderState = CallState::PAUSED;
                 // A pause means the announced time is no longer valid.
                 // Drop a send that has not left yet; cancel one ntfy already accepted.
-                _discordSendPending = false;
+                _sendPending = false;
                 ntfyCancelReadyMessage();
                 LOG_INFO("MAIN", "Countdown paused at %d min remaining", remaining);
             } else if (remaining <= 0 && minDurationElapsed) {
@@ -194,7 +194,7 @@ void loop() {
                 snprintf(timeStr, sizeof(timeStr), "%02d:%02d", current_hour, current_minute);
                 setLastAction(LastAction::CALLED, timeStr);
 
-                if (_discordSendPending) {
+                if (_sendPending) {
                     // The original announcement never left. The meal time has
                     // already arrived, so flush it later as an immediate ping
                     // instead of arming a reminder in the past.
@@ -223,7 +223,6 @@ void loop() {
     // ------------------------------------------------------------
     //  Menu system: opens/closes on PIN_SW_MENU, blocked from opening
     //  while a call is running/paused or the emergency latch is tripped.
-    //  TODO : add Screen rendering
     // ------------------------------------------------------------
     bool menuEntryBlocked = (_callState != LoopCallState::IDLE) || _emergencyActive;
     bool menuActiveBeforeUpdate = menuIsActive();
@@ -314,9 +313,9 @@ void loop() {
     servoControlUpdate();
     // Flush a send that was queued while WiFi/NTP weren't ready yet.
     // Uses the current (now synced) time
-    if (!_emergencyActive && _discordSendPending && wifiManagerIsConnected() && timeManagerIsSynced()) {
-        _discordSendPending = false;
-        LOG_INFO("MAIN", "Flushing queued Discord send (network/time now ready)");
+    if (!_emergencyActive && _sendPending && wifiManagerIsConnected() && timeManagerIsSynced()) {
+        _sendPending = false;
+        LOG_INFO("MAIN", "Flushing queued ntfy send (network/time now ready)");
 
         int syncedHour   = timeManagerGetHour();
         int syncedMinute = timeManagerGetMinute();
@@ -331,12 +330,12 @@ void loop() {
         ntfySendCallMessage(_pendingSendDuration, syncedHour, syncedMinute, _pendingIsUpdate);
     }
 
-    // Poll for Discord ACK at 500ms intervals to avoid mutex contention with the background task.
+    // Check the ntfy ACK flag every 500 ms to avoid mutex contention with the background task.
     static uint32_t lastAckCheck = 0;
     if (!_emergencyActive && millis() - lastAckCheck > 500) {
         lastAckCheck = millis();
         if (ntfyCheckAndClearAck()) {
-            LOG_OK("MAIN", "Discord acknowledgment received");
+            LOG_OK("MAIN", "ntfy acknowledgment received");
             char timeStr[6];
             timeManagerGetTimeString(timeStr, sizeof(timeStr));
             setLastAction(LastAction::APPROVED, timeStr);
@@ -374,7 +373,7 @@ void loop() {
             if (wifiManagerIsConnected() && timeManagerIsSynced()) {
                 ntfySendCallMessage(0, current_hour, current_minute, isUpdate);
             } else {
-                _discordSendPending  = true;
+                _sendPending  = true;
                 _pendingSendDuration = 0;
                 _pendingNeedsResync  = false;
                 _pendingIsUpdate     = isUpdate;
@@ -397,7 +396,7 @@ void loop() {
             if (wifiManagerIsConnected() && timeManagerIsSynced()) {
                 ntfySendCallMessage(encoderDuration, current_hour, current_minute, isUpdate);
             } else {
-                _discordSendPending  = true;
+                _sendPending  = true;
                 _pendingSendDuration = encoderDuration;
                 _pendingNeedsResync  = true;
                 _pendingIsUpdate     = isUpdate;
@@ -455,7 +454,7 @@ void loop() {
             setWifiIcon(wifiOk);
             setWifiStatus(wifiOk ? Status::OK : Status::ERROR);
 
-            // Discord server status glyph (PAUSED = no interaction yet, not an error)
+            // ntfy server status glyph (PAUSED = no interaction yet, not an error)
             Status serverStatus = Status::PAUSED;
             switch (ntfyStatus) {
                 case NtfyServerStatus::OK:    serverStatus = Status::OK;    break;
