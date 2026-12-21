@@ -8,6 +8,8 @@
 #include "input/encoder.h"
 #include "input/buttons.h"
 #include "actuators/servo_control.h"
+#include "storage/settings.h"
+#include "storage/stats.h"
 #include "network/wifi_manager.h"
 #include "network/time_manager.h"
 #include "network/ntfy_notifier.h"
@@ -31,6 +33,10 @@ void setup() {
     encoderInit();
     buttonsInit();
     servoControlInit();
+    settingsInit();
+    statsInit();
+    screenMainSetContrast(settingsContrastValue(settingsGetContrastLevel(ScreenId::MAIN)));
+    screenInfoSetContrast(settingsContrastValue(settingsGetContrastLevel(ScreenId::INFO)));
     LOG_OK("MAIN", "Displays, inputs and actuators initialized");
 
     timeManagerInit();
@@ -64,6 +70,10 @@ void loop() {
     // ------------------------------------------------------------
     if (buttonPowerPressed()) {
         LOG_INFO("MAIN", "Power button pressed, initiating shutdown sequence...");
+
+        // Persist counters and settings before power-down.
+        statsFlush();
+        settingsSave();
 
         // 0. Bring the flag back down and let the move finish before cutting power.
         servoFlagLower();
@@ -125,6 +135,7 @@ void loop() {
         // Rising edge: switch just tripped -> enter emergency mode
         _emergencyActive = true;
         LOG_WARN("MAIN", "EMERGENCY switch triggered!");
+        statsIncrement(StatId::EMERGENCIES);
 
         _callState = LoopCallState::IDLE;   // drop any countdown, it is not resumed
         _sendPending = false;
@@ -234,6 +245,14 @@ void loop() {
     }
     _menuWasActiveLastLoop = menuIsActive();
 
+    // Apply display settings (contrast) whenever they changed in the menu.
+    static uint32_t appliedSettingsVersion = settingsGetVersion();
+    if (settingsGetVersion() != appliedSettingsVersion) {
+        appliedSettingsVersion = settingsGetVersion();
+        screenMainSetContrast(settingsContrastValue(settingsGetContrastLevel(ScreenId::MAIN)));
+        screenInfoSetContrast(settingsContrastValue(settingsGetContrastLevel(ScreenId::INFO)));
+    }
+
 
     // --- Main screen rendering optimization ---
     static int lastWheelDuration = -1;
@@ -282,9 +301,8 @@ void loop() {
     static uint32_t    lastLiveRefreshMs    = 0;
     static MenuContent lastLiveContent;
 
-    // The info screen uses slow software I2C: live categories are refreshed
-    // at a low rate and only redrawn when their text actually changed.
-    constexpr uint32_t MENU_LIVE_REFRESH_MS = 2000;
+    // The info screen uses slow software I2C: category content is rebuilt at a
+    // per-category rate (see menuContentRefreshMs) and only redrawn when its text changed.
 
     if (menuIsActive()) {
         bool listFocused = menuIsListFocused();
@@ -306,13 +324,13 @@ void loop() {
         if (state != lastMenuStateForInfo) {
             lastMenuStateForInfo = state;
             lastLiveContent.lineCount = 0;                      // force a redraw
-            lastLiveRefreshMs = millis() - MENU_LIVE_REFRESH_MS; // refresh is due now
+            lastLiveRefreshMs = millis() - menuContentRefreshMs(state); // refresh is due now
             if (!menuContentIsLive(state)) {
                 screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
             }
         }
 
-        if (menuContentIsLive(state) && (millis() - lastLiveRefreshMs >= MENU_LIVE_REFRESH_MS)) {
+        if (menuContentIsLive(state) && (millis() - lastLiveRefreshMs >= menuContentRefreshMs(state))) {
             lastLiveRefreshMs = millis();
             MenuContent content;
             if (menuContentBuild(state, content) && !menuContentEquals(content, lastLiveContent)) {
@@ -336,6 +354,8 @@ void loop() {
     wifiManagerUpdate();
     timeManagerUpdate();
     servoControlUpdate();
+    // Persist statistics only when the network worker is idle (flash writes stall both cores).
+    statsFlushIfDue(ntfyIsBusy());
     // Flush a send that was queued while WiFi/NTP weren't ready yet.
     // Uses the current (now synced) time
     if (!_emergencyActive && _sendPending && wifiManagerIsConnected() && timeManagerIsSynced()) {
@@ -361,6 +381,7 @@ void loop() {
         lastAckCheck = millis();
         if (ntfyCheckAndClearAck()) {
             LOG_OK("MAIN", "ntfy acknowledgment received");
+            statsIncrement(StatId::ACKS_RECEIVED);
             char timeStr[6];
             timeManagerGetTimeString(timeStr, sizeof(timeStr));
             setLastAction(LastAction::APPROVED, timeStr);
