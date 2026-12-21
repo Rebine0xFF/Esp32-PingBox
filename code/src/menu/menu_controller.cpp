@@ -1,4 +1,5 @@
 #include "menu/menu_controller.h"
+#include "config.h"
 #include "input/encoder.h"
 #include "input/buttons.h"
 #include "actuators/servo_control.h"
@@ -28,7 +29,13 @@ static bool     _longPressConsumed = false;
 static int  _displayRow  = 0;       // 0 = main screen, 1 = info screen
 static int  _resetChoice = 0;       // 0 = cancel, 1 = confirm
 static bool _resetDone   = false;
-static bool _servoWasUp  = false;   // flag state to restore when leaving the servo test
+static int  _statsPage      = 0;        // statistics page, 0-based
+static bool _servoUnbridled = false;    // servo calibration: false = coarse steps + IN/OUT limits
+
+// Servo calibration tuning (module-local on purpose)
+static constexpr int SERVO_CAL_STEP_COARSE_DEG    = 5;   // bridled mode
+static constexpr int SERVO_CAL_STEP_FINE_DEG      = 1;   // unbridled mode: smallest unit of the config
+static constexpr int SERVO_CAL_MAX_STEPS_PER_TICK = 2;   // never jump more than this per loop
 
 enum class EncClickEvent { NONE, SHORT_CLICK, LONG_PRESS };
 
@@ -71,6 +78,13 @@ static MenuState _stateForCategory(int index) {
 }
 
 // Single place where the menu state changes, so entry/exit actions can never be skipped.
+static int _clampInt(int value, int low, int high) {
+    if (value < low)  return low;
+    if (value > high) return high;
+    return value;
+}
+
+// Single place where the menu state changes, so entry/exit actions can never be skipped.
 static void _setState(MenuState next) {
     if (next == _state) return;
     MenuState previous = _state;
@@ -80,8 +94,7 @@ static void _setState(MenuState next) {
         settingsSave();
     }
     if (previous == MenuState::SERVO_CONTROL) {
-        // Put the flag back where it was before the test (a real ack may have raised it).
-        if (_servoWasUp) servoFlagAcknowledged(); else servoFlagLower();
+        servoCalibrationEnd();   // flag goes back to its logical position
     }
 
     _state = next;
@@ -90,12 +103,46 @@ static void _setState(MenuState next) {
     if (next == MenuState::DISPLAY_SETTINGS) {
         _displayRow = 0;
     }
+    if (next == MenuState::STATISTICS) {
+        _statsPage = 0;
+    }
     if (next == MenuState::SERVO_CONTROL) {
-        _servoWasUp = servoFlagIsUp();
+        _servoUnbridled = false;   // always start in the safe, limited mode
+        servoCalibrationBegin();
     }
     if (next == MenuState::RESET_CONFIRM) {
-        _resetChoice = 0;       // safe default: cancel
+        _resetChoice = 0;          // safe default: cancel
         _resetDone   = false;
+    }
+}
+
+// Servo calibration input. 'steps' is positive when the encoder is turned right.
+static void _handleServoInput(int steps, EncClickEvent click) {
+    if (!ENABLE_SERVO) return;
+
+    // One click toggles between the limited and the unlimited mode.
+    if (click == EncClickEvent::SHORT_CLICK) {
+        _servoUnbridled = !_servoUnbridled;
+        if (!_servoUnbridled) {
+            // Back to the limited mode: pull the horn back inside [IN, OUT].
+            int pos = servoGetPositionDeg();
+            int clamped = _clampInt(pos, SERVO_POS_IN, SERVO_POS_OUT);
+            if (clamped != pos) servoCalibrationSetPosition(clamped);
+        }
+        LOG_INFO("MENU", "Servo calibration: %s mode", _servoUnbridled ? "unbridled" : "bridled");
+    }
+
+    if (steps != 0) {
+        steps = _clampInt(steps, -SERVO_CAL_MAX_STEPS_PER_TICK, SERVO_CAL_MAX_STEPS_PER_TICK);
+        int stepDeg = _servoUnbridled ? SERVO_CAL_STEP_FINE_DEG : SERVO_CAL_STEP_COARSE_DEG;
+        int low     = _servoUnbridled ? 0   : SERVO_POS_IN;
+        int high    = _servoUnbridled ? 180 : SERVO_POS_OUT;
+
+        int current = servoGetPositionDeg();
+        int target  = _clampInt(current + steps * stepDeg, low, high);
+        if (target != current) {
+            servoCalibrationSetPosition(target);
+        }
     }
 }
 
@@ -103,29 +150,38 @@ static void _setState(MenuState next) {
 // whatever the category, so rotation never leaks into the list cursor later.
 static void _handleCategoryInput(EncClickEvent click) {
     int delta = encoderConsumeDelta();
+    // The raw encoder count goes down when turned right: flip the sign so that
+    // 'steps' is positive for a turn to the right in every category.
+    int steps = -delta;
 
     switch (_state) {
         case MenuState::DISPLAY_SETTINGS: {
-            if (delta != 0) {
+            if (steps != 0) {
                 ScreenId id = (_displayRow == 0) ? ScreenId::MAIN : ScreenId::INFO;
-                settingsSetContrastLevel(id, settingsGetContrastLevel(id) + delta);
+                settingsSetContrastLevel(id, settingsGetContrastLevel(id) + steps);
             }
             if (click == EncClickEvent::SHORT_CLICK) {
                 _displayRow = (_displayRow + 1) % 2;
             }
             break;
         }
-        case MenuState::SERVO_CONTROL: {
-            // Ignore clicks while the flag is moving.
-            if (click == EncClickEvent::SHORT_CLICK && !servoControlIsBusy()) {
-                if (servoFlagIsUp()) servoFlagLower(); else servoFlagAcknowledged();
+        case MenuState::STATISTICS: {
+            // One page per call at most; no wrap-around (the arrows show the edges).
+            if (steps > 0 && _statsPage < MENU_STATS_PAGE_COUNT - 1) {
+                _statsPage++;
+            } else if (steps < 0 && _statsPage > 0) {
+                _statsPage--;
             }
+            break;
+        }
+        case MenuState::SERVO_CONTROL: {
+            _handleServoInput(steps, click);
             break;
         }
         case MenuState::RESET_CONFIRM: {
             if (_resetDone) break;
-            if (delta > 0) _resetChoice = 1;
-            else if (delta < 0) _resetChoice = 0;
+            if (steps > 0) _resetChoice = 1;
+            else if (steps < 0) _resetChoice = 0;
 
             if (click == EncClickEvent::SHORT_CLICK) {
                 if (_resetChoice == 1) {
@@ -214,3 +270,5 @@ const char* menuGetCategoryName(int index) {
 int  menuGetDisplayRow()  { return _displayRow; }
 int  menuGetResetChoice() { return _resetChoice; }
 bool menuIsResetDone()    { return _resetDone; }
+int  menuGetStatsPage()     { return _statsPage; }
+bool menuIsServoUnbridled() { return _servoUnbridled; }
