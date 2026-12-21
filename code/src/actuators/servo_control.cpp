@@ -23,6 +23,22 @@ static void _pwmWriteDuty(uint32_t duty) {
     #endif
 }
 
+// Writes an absolute angle (clamped to 0..180) to the LEDC output.
+// No IN/OUT limit here: callers decide which limits apply.
+static void _writeAngle(int degrees) {
+    if (degrees < 0)   degrees = 0;
+    if (degrees > 180) degrees = 180;
+
+    // Map degrees (0-180) to a pulse width, then to a 16-bit LEDC duty
+    // for the 20 ms servo period.
+    uint32_t pulseUs = SERVO_PULSE_MIN_US
+                     + (uint32_t)(SERVO_PULSE_MAX_US - SERVO_PULSE_MIN_US) * degrees / 180;
+    uint32_t duty = (uint32_t)((uint64_t)pulseUs * ((1UL << SERVO_PWM_BITS) - 1)
+                               / (1000000UL / SERVO_PWM_FREQ_HZ));
+    _pwmWriteDuty(duty);
+    _signalOn = true;
+}
+
 // ------------------------------------------------------------
 //  Flag motion tuning (module-local on purpose: only this file uses them).
 //  The SG90 has no position feedback, so safety relies on bounded drive
@@ -44,6 +60,8 @@ static uint32_t    _stepMs        = FLAG_MOVE_STEP_MS;
 static uint32_t    _lastStepMs    = 0;
 static uint32_t    _settleStartMs = 0;
 static uint32_t    _driveStartMs  = 0;
+static bool        _calibrating   = false;   // calibration tool active
+static bool        _calMoved      = false;   // the servo was moved by the calibration tool
 
 
 void servoControlInit() {
@@ -78,14 +96,7 @@ void servoControlSetPosition(int degrees) {
     if (degrees < SERVO_POS_IN) degrees = SERVO_POS_IN;
     if (degrees > SERVO_POS_OUT) degrees = SERVO_POS_OUT;
 
-    // Map degrees (0-180) to a pulse width, then to a 16-bit LEDC duty
-    // for the 20 ms servo period.
-    uint32_t pulseUs = SERVO_PULSE_MIN_US
-                     + (uint32_t)(SERVO_PULSE_MAX_US - SERVO_PULSE_MIN_US) * degrees / 180;
-    uint32_t duty = (uint32_t)((uint64_t)pulseUs * ((1UL << SERVO_PWM_BITS) - 1)
-                               / (1000000UL / SERVO_PWM_FREQ_HZ));
-    _pwmWriteDuty(duty);
-    _signalOn = true;
+    _writeAngle(degrees);
 }
 
 void servoControlDetach() {
@@ -118,6 +129,7 @@ void servoFlagLower() {
     if (!_flagUp) return;   // already down (or on its way down)
 
     _flagUp        = false;
+    if (_calibrating) return;   // applied when the calibration ends
     LOG_INFO("SERVO", "Flag: lowering");
     _beginMove(SERVO_POS_IN, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
 }
@@ -127,6 +139,7 @@ void servoFlagAcknowledged() {
     if (_flagUp) return;
 
     _flagUp = true;
+    if (_calibrating) return;   // applied when the calibration ends
     LOG_INFO("SERVO", "Flag: raising");
     _beginMove(SERVO_POS_OUT, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
 }
@@ -176,4 +189,55 @@ bool servoControlIsBusy() {
 
 bool servoFlagIsUp() {
     return _flagUp;
+}
+
+// ------------------------------------------------------------
+//  Calibration support (menu tool)
+// ------------------------------------------------------------
+
+void servoCalibrationBegin() {
+    if (!ENABLE_SERVO) return;
+
+    _calibrating = true;
+    _calMoved    = false;
+
+    // Stop any flag motion in progress; the estimated position is kept.
+    _phase = MotionPhase::IDLE;
+    servoControlDetach();
+    LOG_INFO("SERVO", "Calibration started at %d deg", _posDeg);
+}
+
+void servoCalibrationSetPosition(int degrees) {
+    if (!ENABLE_SERVO || !_calibrating) return;
+
+    if (degrees < 0)   degrees = 0;
+    if (degrees > 180) degrees = 180;
+
+    _posDeg    = degrees;
+    _targetDeg = degrees;
+    _writeAngle(degrees);
+    _calMoved  = true;
+
+    // Reuse the settle logic: hold the signal briefly, then cut it.
+    _phase         = MotionPhase::SETTLING;
+    _driveStartMs  = millis();
+    _settleStartMs = _driveStartMs;
+    LOG_INFO("SERVO", "Calibration position: %d deg", degrees);
+}
+
+int servoGetPositionDeg() {
+    return _posDeg;
+}
+
+void servoCalibrationEnd() {
+    if (!_calibrating) return;
+    _calibrating = false;
+
+    // Bring the flag back to its logical position (slow, bounded move).
+    int rest = _flagUp ? SERVO_POS_OUT : SERVO_POS_IN;
+    if (_calMoved || rest != _posDeg) {
+        LOG_INFO("SERVO", "Calibration ended, returning to %d deg", rest);
+        _beginMove(rest, FLAG_MOVE_STEP_DEG, FLAG_MOVE_STEP_MS);
+    }
+    _calMoved = false;
 }
