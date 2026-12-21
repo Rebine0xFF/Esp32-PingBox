@@ -76,6 +76,7 @@ void loop() {
         settingsSave();
 
         // 0. Bring the flag back down and let the move finish before cutting power.
+        servoCalibrationEnd();   // leave the calibration tool, if it was open
         servoFlagLower();
         uint32_t servoWaitStartMs = millis();
         while (servoControlIsBusy() && (millis() - servoWaitStartMs) < 3000) {
@@ -323,7 +324,7 @@ void loop() {
         // list or a category), never while merely browsing the list.
         if (state != lastMenuStateForInfo) {
             lastMenuStateForInfo = state;
-            lastLiveContent.lineCount = 0;                      // force a redraw
+            memset(&lastLiveContent, 0xFF, sizeof(lastLiveContent));   // never equal to a built content: forces a redraw
             lastLiveRefreshMs = millis() - menuContentRefreshMs(state); // refresh is due now
             if (!menuContentIsLive(state)) {
                 screenInfoUpdateMenu(menuGetCategoryName(selected), listFocused);
