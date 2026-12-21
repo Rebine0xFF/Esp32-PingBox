@@ -45,3 +45,7 @@ int menuGetSelectedIndex();           // cursor position in the category list (0
 int  menuGetDisplayRow();     // display settings: 0 = main screen, 1 = info screen
 int  menuGetResetChoice();    // reset confirmation: 0 = cancel, 1 = confirm
 bool menuIsResetDone();       // reset confirmation: statistics were just erased
+
+constexpr int MENU_STATS_PAGE_COUNT = 4;
+int  menuGetStatsPage();           // statistics: current page, 0-based
+bool menuIsServoUnbridled();       // servo calibration: true = fine steps, IN/OUT limits ignored

@@ -34,6 +34,20 @@ static void _addStyledLine(MenuContent& out, MenuLineStyle style, uint8_t barLev
     va_end(args);
 }
 
+static void _addValueLine(MenuContent& out, const char* label, const char* fmt, ...) {
+    if (out.lineCount >= MENU_CONTENT_MAX_LINES) return;
+    int i = out.lineCount;
+
+    snprintf(out.lines[i], MENU_CONTENT_LINE_LEN, "%s", label);
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(out.values[i], MENU_CONTENT_VALUE_LEN, fmt, args);
+    va_end(args);
+
+    out.styles[i] = MenuLineStyle::VALUE;
+    out.lineCount++;
+}
+
 static void _buildSystemInfo(MenuContent& out) {
     out.title = "Systeme";
 
@@ -43,8 +57,9 @@ static void _buildSystemInfo(MenuContent& out) {
     _addLine(out, "Uptime: %luh%02lum", uptimeMin / 60UL, uptimeMin % 60UL);
     _addLine(out, "Heap: %lu KB", (unsigned long)(ESP.getFreeHeap() / 1024));
     _addLine(out, "Heap min: %lu KB", (unsigned long)(ESP.getMinFreeHeap() / 1024));
-    _addLine(out, "CPU: %lu MHz", (unsigned long)ESP.getCpuFreqMHz());
-    _addLine(out, "Flash: %lu MB", (unsigned long)(ESP.getFlashChipSize() / 1048576UL));
+    _addLine(out, "CPU %lu MHz, Flash %lu MB",
+             (unsigned long)ESP.getCpuFreqMHz(),
+             (unsigned long)(ESP.getFlashChipSize() / 1048576UL));
 }
 
 static void _buildNetworkDiag(MenuContent& out) {
@@ -65,15 +80,13 @@ static void _buildNetworkDiag(MenuContent& out) {
     wifiManagerGetIPString(ip, sizeof(ip));
     _addLine(out, "IP: %s", ip);
 
-    _addLine(out, "NTP: %s", timeManagerIsSynced() ? "synchro" : "attente");
-
     const char* ntfyText = "--";
     switch (ntfyGetServerStatus()) {
-        case NtfyServerStatus::OK:    ntfyText = "OK";     break;
-        case NtfyServerStatus::ERROR: ntfyText = "erreur"; break;
-        default:                      ntfyText = "--";     break;
+        case NtfyServerStatus::OK:    ntfyText = "ok";  break;
+        case NtfyServerStatus::ERROR: ntfyText = "err"; break;
+        default:                      ntfyText = "--";  break;
     }
-    _addLine(out, "ntfy: %s", ntfyText);
+    _addLine(out, "NTP: %s  ntfy: %s", timeManagerIsSynced() ? "ok" : "...", ntfyText);
 }
 
 static void _buildDisplaySettings(MenuContent& out) {
@@ -89,17 +102,84 @@ static void _buildDisplaySettings(MenuContent& out) {
 }
 
 static void _buildStatistics(MenuContent& out) {
-    out.title = "Statistiques";
+    int page = menuGetStatsPage();
+    out.page      = (uint8_t)page;
+    out.pageCount = MENU_STATS_PAGE_COUNT;
 
-    _addLine(out, "Envoyes: %lu",      (unsigned long)statsGet(StatId::MESSAGES_SENT));
-    _addLine(out, "Acquittes: %lu",    (unsigned long)statsGet(StatId::ACKS_RECEIVED));
-    _addLine(out, "Echecs envoi: %lu", (unsigned long)statsGet(StatId::SEND_FAILURES));
-    _addLine(out, "Urgences: %lu",     (unsigned long)statsGet(StatId::EMERGENCIES));
-    _addLine(out, "Demarrages: %lu",   (unsigned long)statsGet(StatId::BOOTS));
+    switch (page) {
+        case 0: {
+            out.title = "Totaux";
+            _addValueLine(out, "Envoyes",       "%lu", (unsigned long)statsGet(StatId::MESSAGES_SENT));
+            _addValueLine(out, "Acquittes",     "%lu", (unsigned long)statsGet(StatId::ACKS_RECEIVED));
+            _addValueLine(out, "Echecs envoi",  "%lu", (unsigned long)statsGet(StatId::SEND_FAILURES));
+            _addValueLine(out, "Urgences",      "%lu", (unsigned long)statsGet(StatId::EMERGENCIES));
+            break;
+        }
+        case 1: {
+            out.title = "7 jours";
+            uint16_t daily[STATS_DAYS];
+            statsGetDaily(daily);
+
+            unsigned long total = 0;
+            for (int i = 0; i < STATS_DAYS; i++) {
+                out.chartValues[i] = daily[i];
+                total += daily[i];
+            }
+            out.chart        = MenuChart::DAYS;
+            out.chartCount   = STATS_DAYS;
+            out.chartWeekday = (int8_t)statsGetTodayWeekday();
+            snprintf(out.note, sizeof(out.note), "total %lu", total);
+            break;
+        }
+        case 2: {
+            out.title = "Par heure";
+            uint16_t hourly[STATS_HOURS];
+            statsGetHourly(hourly);
+
+            int peakHour = 0;
+            uint16_t peakValue = 0;
+            for (int i = 0; i < STATS_HOURS; i++) {
+                out.chartValues[i] = hourly[i];
+                if (hourly[i] > peakValue) {
+                    peakValue = hourly[i];
+                    peakHour  = i;
+                }
+            }
+            out.chart      = MenuChart::HOURS;
+            out.chartCount = STATS_HOURS;
+            if (peakValue > 0) {
+                snprintf(out.note, sizeof(out.note), "pic %dh", peakHour);
+            } else {
+                snprintf(out.note, sizeof(out.note), "--");
+            }
+            break;
+        }
+        default: {
+            out.title = "Fiabilite";
+
+            unsigned long sent   = (unsigned long)statsGet(StatId::MESSAGES_SENT);
+            unsigned long failed = (unsigned long)statsGet(StatId::SEND_FAILURES);
+            if (sent + failed == 0) {
+                _addValueLine(out, "Succes envoi", "--");
+            } else {
+                _addValueLine(out, "Succes envoi", "%lu%%", (sent * 100UL) / (sent + failed));
+            }
+
+            uint16_t daily[STATS_DAYS];
+            statsGetDaily(daily);
+            unsigned long total = 0;
+            for (int i = 0; i < STATS_DAYS; i++) total += daily[i];
+            unsigned long tenths = (total * 10UL + STATS_DAYS / 2) / STATS_DAYS;
+            _addValueLine(out, "Moy. 7 jours", "%lu.%lu/j", tenths / 10UL, tenths % 10UL);
+
+            _addValueLine(out, "Demarrages", "%lu", (unsigned long)statsGet(StatId::BOOTS));
+            break;
+        }
+    }
 }
 
 static void _buildServoTest(MenuContent& out) {
-    out.title = "Servo (test)";
+    out.title = "Servo";
 
     if (!ENABLE_SERVO) {
         _addLine(out, "Servo desactive");
@@ -107,18 +187,17 @@ static void _buildServoTest(MenuContent& out) {
         return;
     }
 
-    out.hint = "Clic: lever / baisser";
+    bool unbridled = menuIsServoUnbridled();
 
-    bool busy = servoControlIsBusy();
-    bool up   = servoFlagIsUp();
+    snprintf(out.note, sizeof(out.note), "%s", unbridled ? "DEBRIDE" : "BRIDE");
+    out.noteInverted = unbridled;
+    out.hint = unbridled ? "Molette:1deg  Clic:brider" : "Molette:5deg  Clic:debrider";
 
-    _addLine(out, "Drapeau: %s", busy ? "en mouvement" : (up ? "leve" : "baisse"));
-    if (busy) {
-        _addLine(out, "Patientez...");
-    } else {
-        _addStyledLine(out, MenuLineStyle::HIGHLIGHT, 0,
-                       up ? "> Baisser le drapeau" : "> Lever le drapeau");
-    }
+    out.chart         = MenuChart::SERVO_GAUGE;
+    out.chartCount    = 3;
+    out.chartValues[0] = (uint16_t)servoGetPositionDeg();
+    out.chartValues[1] = (uint16_t)SERVO_POS_IN;
+    out.chartValues[2] = (uint16_t)SERVO_POS_OUT;
 }
 
 static void _buildResetConfirm(MenuContent& out) {
@@ -145,6 +224,7 @@ bool menuContentIsLive(MenuState state) {
 uint32_t menuContentRefreshMs(MenuState state) {
     switch (state) {
         case MenuState::DISPLAY_SETTINGS:
+        case MenuState::STATISTICS:
         case MenuState::SERVO_CONTROL:
         case MenuState::RESET_CONFIRM:
             return 100;    // interactive: react to the encoder immediately
@@ -168,13 +248,6 @@ bool menuContentBuild(MenuState state, MenuContent& out) {
 }
 
 bool menuContentEquals(const MenuContent& a, const MenuContent& b) {
-    if (a.title != b.title) return false;
-    if (a.hint != b.hint) return false;
-    if (a.lineCount != b.lineCount) return false;
-    for (int i = 0; i < a.lineCount; i++) {
-        if (a.styles[i] != b.styles[i]) return false;
-        if (a.barLevels[i] != b.barLevels[i]) return false;
-        if (strcmp(a.lines[i], b.lines[i]) != 0) return false;
-    }
-    return true;
+    // Contents are zero-initialised by menuContentBuild, so a bytewise comparison is reliable.
+    return memcmp(&a, &b, sizeof(MenuContent)) == 0;
 }
