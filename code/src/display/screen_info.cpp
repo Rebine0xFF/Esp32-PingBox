@@ -199,20 +199,176 @@ static void _drawBarRow(int baselineY, const char* label, int level) {
     display.drawStr(126 - display.getStrWidth(number), baselineY, number);
 }
 
+
+
+// The top third of this panel loses every other pixel row: content starts below it.
+static const int MENU_FIRST_ROW_Y = 30;
+static const int MENU_ROW_STEP    = 8;
+
+// "< 2/4 >" page indicator at the bottom. An arrow is drawn only on the side
+// where more pages exist.
+static void _drawPageIndicator(int page, int pageCount) {
+    char text[8];
+    snprintf(text, sizeof(text), "%d/%d", page + 1, pageCount);
+    display.setFont(u8g2_font_4x6_tr);
+    display.drawStr(64 - display.getStrWidth(text) / 2, 63, text);
+
+    if (page > 0) {
+        display.drawTriangle(50, 60, 54, 58, 54, 63);   // points left
+    }
+    if (page < pageCount - 1) {
+        display.drawTriangle(78, 60, 74, 58, 74, 63);   // points right
+    }
+}
+
+// 7 vertical bars, last one = today. Value above each bar, weekday initial below.
+static void _drawDayChart(const MenuContent& c) {
+    static const char WEEKDAY_INITIALS[] = "DLMMJVS";   // 0 = Sunday (Dimanche)
+    const int axisY = 50, maxH = 20, barW = 12, gap = 6, x0 = 3;
+
+    uint16_t maxValue = 1;
+    for (int i = 0; i < c.chartCount; i++) {
+        if (c.chartValues[i] > maxValue) maxValue = c.chartValues[i];
+    }
+
+    display.setFont(u8g2_font_4x6_tr);
+    for (int i = 0; i < c.chartCount; i++) {
+        int x = x0 + i * (barW + gap);
+        int v = c.chartValues[i];
+        int h = (v * maxH) / maxValue;
+        if (v > 0 && h < 1) h = 1;
+
+        if (h > 0) {
+            display.drawBox(x, axisY - h, barW, h);
+            char num[6];
+            snprintf(num, sizeof(num), "%d", v);
+            display.drawStr(x + (barW - display.getStrWidth(num)) / 2, axisY - h - 2, num);
+        }
+
+        if (c.chartWeekday >= 0) {
+            int wd = ((c.chartWeekday - (c.chartCount - 1 - i)) % 7 + 7) % 7;
+            char label[2] = { WEEKDAY_INITIALS[wd], '\0' };
+            display.drawStr(x + (barW - display.getStrWidth(label)) / 2, 56, label);
+        }
+        if (i == c.chartCount - 1) {
+            display.drawHLine(x, 57, barW);   // underline today
+        }
+    }
+    display.drawHLine(0, axisY, 128);
+}
+
+// 24 thin bars, one per hour of day, with ticks at 0h, 6h, 12h and 18h.
+static void _drawHourChart(const MenuContent& c) {
+    const int axisY = 50, maxH = 24, barW = 3, gap = 2, x0 = 4;
+
+    uint16_t maxValue = 1;
+    for (int i = 0; i < c.chartCount; i++) {
+        if (c.chartValues[i] > maxValue) maxValue = c.chartValues[i];
+    }
+
+    for (int i = 0; i < c.chartCount; i++) {
+        int x = x0 + i * (barW + gap);
+        int v = c.chartValues[i];
+        int h = (v * maxH) / maxValue;
+        if (v > 0 && h < 1) h = 1;
+        if (h > 0) display.drawBox(x, axisY - h, barW, h);
+    }
+    display.drawHLine(0, axisY, 128);
+
+    display.setFont(u8g2_font_4x6_tr);
+    static const int TICK_HOURS[] = { 0, 6, 12, 18 };
+    for (int k = 0; k < 4; k++) {
+        int centerX = x0 + TICK_HOURS[k] * (barW + gap) + barW / 2;
+        char label[4];
+        snprintf(label, sizeof(label), "%d", TICK_HOURS[k]);
+        display.drawVLine(centerX, axisY + 1, 2);
+        display.drawStr(centerX - display.getStrWidth(label) / 2, 56, label);
+    }
+}
+
+// Big position value, rotation arrows, and a 0..180 degree gauge showing the IN/OUT limits.
+static void _drawServoGauge(const MenuContent& c) {
+    int pos    = c.chartValues[0];
+    int limIn  = c.chartValues[1];
+    int limOut = c.chartValues[2];
+
+    // Position value, centered, with a small unit
+    char value[8];
+    snprintf(value, sizeof(value), "%d", pos);
+    display.setFont(u8g2_font_profont22_tr);
+    int valueW = display.getStrWidth(value);
+    display.setFont(u8g2_font_4x6_tr);
+    int unitW = display.getStrWidth("deg");
+
+    int totalW = valueW + 3 + unitW;
+    int x = 64 - totalW / 2;
+
+    display.setFont(u8g2_font_profont22_tr);
+    display.drawStr(x, 38, value);
+    display.setFont(u8g2_font_4x6_tr);
+    display.drawStr(x + valueW + 3, 38, "deg");
+
+    // Arrows: the encoder turns the servo in both directions
+    display.drawTriangle(x - 8, 31, x - 4, 27, x - 4, 35);
+    display.drawTriangle(x + totalW + 8, 31, x + totalW + 4, 27, x + totalW + 4, 35);
+
+    // Gauge 0..180 degrees
+    const int gaugeX = 4, gaugeW = 119, axisY = 46;
+    int inX  = gaugeX + (limIn  * gaugeW) / 180;
+    int outX = gaugeX + (limOut * gaugeW) / 180;
+    int posX = gaugeX + (pos    * gaugeW) / 180;
+
+    display.drawHLine(gaugeX, axisY, gaugeW + 1);
+    display.drawVLine(inX,  axisY - 3, 7);
+    display.drawVLine(outX, axisY - 3, 7);
+    display.drawBox(posX - 1, axisY - 5, 3, 9);   // current position cursor
+
+    // Limit labels, kept inside the screen
+    char label[12];
+    int labelW;
+
+    snprintf(label, sizeof(label), "IN %d", limIn);
+    labelW = display.getStrWidth(label);
+    int labelX = inX - labelW / 2;
+    if (labelX < 0) labelX = 0;
+    display.drawStr(labelX, 56, label);
+
+    snprintf(label, sizeof(label), "OUT %d", limOut);
+    labelW = display.getStrWidth(label);
+    labelX = outX - labelW / 2;
+    if (labelX > 128 - labelW) labelX = 128 - labelW;
+    display.drawStr(labelX, 56, label);
+}
+
 void screenInfoUpdateMenuContent(const MenuContent& content) {
     display.clearBuffer();
     display.setFontMode(1);
     display.setDrawColor(1);
 
-    // Title and separator line
+    // Title, optional note on the right, and a 2 px separator
+    // (a 1 px line could fall exactly on a missing pixel row)
     display.setFont(u8g2_font_6x10_tr);
     display.drawStr(2, 9, content.title);
-    display.drawLine(0, 12, 127, 12);
 
-    // Content rows, 8 px apart (baselines 22..62)
+    if (content.note[0] != '\0') {
+        display.setFont(u8g2_font_4x6_tr);
+        int noteW = display.getStrWidth(content.note);
+        int noteX = 126 - noteW;
+        if (content.noteInverted) {
+            display.drawBox(noteX - 2, 3, noteW + 4, 8);
+            display.setDrawColor(0);
+            display.drawStr(noteX, 9, content.note);
+            display.setDrawColor(1);
+        } else {
+            display.drawStr(noteX, 9, content.note);
+        }
+    }
+    display.drawBox(0, 12, 128, 2);
+
+    // Text rows
     display.setFont(u8g2_font_5x7_tr);
     for (int i = 0; i < content.lineCount; i++) {
-        int y = 22 + i * 8;
+        int y = MENU_FIRST_ROW_Y + i * MENU_ROW_STEP;
         MenuLineStyle style = content.styles[i];
         bool highlighted = (style == MenuLineStyle::HIGHLIGHT || style == MenuLineStyle::BAR_HIGHLIGHT);
         bool isBar       = (style == MenuLineStyle::BAR       || style == MenuLineStyle::BAR_HIGHLIGHT);
@@ -225,20 +381,34 @@ void screenInfoUpdateMenuContent(const MenuContent& content) {
 
         if (isBar) {
             _drawBarRow(y, content.lines[i], content.barLevels[i]);
+        } else if (style == MenuLineStyle::VALUE) {
+            display.drawStr(2, y, content.lines[i]);
+            display.drawStr(126 - display.getStrWidth(content.values[i]), y, content.values[i]);
         } else {
             display.drawStr(2, y, content.lines[i]);
         }
     }
-
-    // Optional footer hint
     display.setDrawColor(1);
-    if (content.hint != nullptr) {
+
+    // Optional graphic
+    switch (content.chart) {
+        case MenuChart::DAYS:        _drawDayChart(content);   break;
+        case MenuChart::HOURS:       _drawHourChart(content);  break;
+        case MenuChart::SERVO_GAUGE: _drawServoGauge(content); break;
+        default: break;
+    }
+
+    // Footer: page indicator or hint
+    if (content.pageCount > 1) {
+        _drawPageIndicator(content.page, content.pageCount);
+    } else if (content.hint != nullptr) {
         display.setFont(u8g2_font_4x6_tr);
         display.drawStr(2, 63, content.hint);
     }
 
     display.sendBuffer();
 }
+
 
 void screenInfoUpdate() {
     display.clearBuffer();
