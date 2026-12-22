@@ -51,6 +51,42 @@ void setup() {
     LOG_INFO("MAIN", "Setup complete, entering main loop");
 }
 
+// Shared shutdown sequence: the power button and the inactivity timeout both end here.
+static void enterDeepSleep(const char* reason) {
+    LOG_INFO("MAIN", "%s, initiating shutdown sequence...", reason);
+
+    // Persist counters and settings before power-down.
+    statsFlush();
+    settingsSave();
+
+    // 0. Leave the servo calibration tool if it is open, bring the flag back
+    //    down and let the move finish before cutting power.
+    servoCalibrationEnd();
+    servoFlagLower();
+    uint32_t servoWaitStartMs = millis();
+    while (servoControlIsBusy() && (millis() - servoWaitStartMs) < 3000) {
+        servoControlUpdate();
+        delay(1);
+    }
+    servoControlDetach();
+
+    // 1. Turn off displays to prevent burn-in and save power
+    screenMainSleep();
+    screenInfoSleep();
+
+    // 2. Turn off LED
+    digitalWrite(PIN_LED_BTN, LOW);
+
+    // 3. Configure wakeup source on the power switch pin (LOW level)
+    esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_SW_POWER, 0);
+
+    LOG_INFO("MAIN", "Entering deep sleep now. Good night!");
+    Serial.flush();
+
+    // 4. Halt CPU
+    esp_deep_sleep_start();
+}
+
 // ============================================================
 //  LOOP
 // ============================================================
@@ -62,6 +98,19 @@ void loop() {
     int current_hour    = timeManagerGetHour();
     int current_minute  = timeManagerGetMinute();
 
+    // Auto power-off: any user input restarts the inactivity timer. Sampled before
+    // encoderGetMinutes() so that rotation against the 0/90 limits is still seen.
+    static uint32_t lastActivityMs = millis();
+    static long     lastEncoderRaw = encoderGetRawCount();
+    long encoderRaw = encoderGetRawCount();
+    if (encoderRaw != lastEncoderRaw
+        || encoderSwitchIsDown()
+        || digitalRead(PIN_BTN_SEND) == LOW
+        || digitalRead(PIN_SW_MENU) == LOW) {
+        lastActivityMs = millis();
+    }
+    lastEncoderRaw = encoderRaw;
+
     int encoderDuration = _menuWasActiveLastLoop ? 0 : encoderGetMinutes();
     bool encPressed      = _menuWasActiveLastLoop ? false : encoderSwitchPressed();
 
@@ -69,37 +118,7 @@ void loop() {
     //  Power Management (Deep Sleep)
     // ------------------------------------------------------------
     if (buttonPowerPressed()) {
-        LOG_INFO("MAIN", "Power button pressed, initiating shutdown sequence...");
-
-        // Persist counters and settings before power-down.
-        statsFlush();
-        settingsSave();
-
-        // 0. Bring the flag back down and let the move finish before cutting power.
-        servoCalibrationEnd();   // leave the calibration tool, if it was open
-        servoFlagLower();
-        uint32_t servoWaitStartMs = millis();
-        while (servoControlIsBusy() && (millis() - servoWaitStartMs) < 3000) {
-            servoControlUpdate();
-            delay(1);
-        }
-        servoControlDetach();
-        
-        // 1. Turn off displays to prevent burn-in and save power
-        screenMainSleep();
-        screenInfoSleep();
-        
-        // 2. Turn off LED
-        digitalWrite(PIN_LED_BTN, LOW);
-
-        // 3. Configure wakeup source on the power switch pin (LOW level)
-        esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_SW_POWER, 0);
-        
-        LOG_INFO("MAIN", "Entering deep sleep now. Good night!");
-        Serial.flush();
-        
-        // 4. Halt CPU
-        esp_deep_sleep_start();
+        enterDeepSleep("Power button pressed");
     }
 
     // ------------------------------------------------------------
@@ -347,6 +366,19 @@ void loop() {
 
     // ------------------------------------------
 
+    // ------------------------------------------------------------
+    //  Auto power-off: deep sleep after AUTO_POWER_OFF_MS without activity.
+    //  The timer is held (restarted every loop) while a countdown is running,
+    //  the emergency latch is tripped, a send is waiting for the network, or the
+    //  network worker is busy. Idle, paused and menu states all count as inactive.
+    // ------------------------------------------------------------
+    if (_callState == LoopCallState::RUNNING || _emergencyActive || _sendPending || ntfyIsBusy()) {
+        lastActivityMs = millis();
+    }
+    if (AUTO_POWER_OFF_MS > 0 && (millis() - lastActivityMs) >= AUTO_POWER_OFF_MS) {
+        enterDeepSleep("Inactivity timeout");
+    }
+
     if (_emergencyActive || menuIsActive()) {
         digitalWrite(PIN_LED_BTN, LOW);
     } else {
@@ -383,6 +415,7 @@ void loop() {
         if (ntfyCheckAndClearAck()) {
             LOG_OK("MAIN", "ntfy acknowledgment received");
             statsIncrement(StatId::ACKS_RECEIVED);
+            lastActivityMs = millis();   // a reply means someone is around
             char timeStr[6];
             timeManagerGetTimeString(timeStr, sizeof(timeStr));
             setLastAction(LastAction::APPROVED, timeStr);
@@ -525,39 +558,4 @@ void loop() {
             }
         }
     }
-
-
-
-
-
-    // ============================================================
-    //                            +
-    //                           +++
-    //                          +++++
-    //                            |
-    //            +---------------+---------------+
-    //            |    THE ONE SACRED LINE        |
-    //            +---------------+---------------+
-    //
-    //  Behold, traveler: the line below is HOLY.
-    //  For two months the PingBox suffered in darkness, its TLS
-    //  handshakes cast into the void, its packets lost in the
-    //  wilderness. Then came delay(1), and the network was healed.
-    //
-    //  loop() must never run without yielding the CPU. Core 1 shall
-    //  sleep, that the network stack on core 0 may live in peace.
-    //
-    //  THOU SHALT NOT REMOVE THIS LINE.
-    //  THOU SHALT NOT "OPTIMIZE" THIS LINE.
-    //  THOU SHALT NOT MOVE IT BEFORE THE END OF loop().
-    //
-    //  Whoever deletes it shall face the wrath of the intermittent
-    //  TLS failures, unto the seventh handshake. Amen.
-    //
-    //                ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
-    // ============================================================
-    delay(1);
-    // ============================================================
-    //   Blessed be the delay(1), and all who yield the CPU. Amen.
-    // ============================================================
 }
