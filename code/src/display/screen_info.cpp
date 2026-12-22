@@ -39,7 +39,7 @@ void screenInfoUpdateEmergency() {
     display.setFontMode(1);
     display.setBitmapMode(1);
     // string 1
-    display.setFont(u8g2_font_profont22_tr);
+    display.setFont(u8g2_font_profont22_tf);
     display.drawUTF8(5, 58, "ENVOYÉ");
     // WarningDolphinFlip
     display.drawXBMP(83, 22, 45, 42, image_WarningDolphinFlip_bits);
