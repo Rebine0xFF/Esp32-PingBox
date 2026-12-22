@@ -18,3 +18,6 @@ bool encoderSwitchIsDown();
 // Raw encoder delta for menu nav
 int encoderConsumeDelta();
 void encoderResyncMenuDelta();
+
+// Raw hardware count, never clamped. Used to detect any rotation (auto power-off).
+long encoderGetRawCount();

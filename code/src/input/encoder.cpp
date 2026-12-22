@@ -73,7 +73,6 @@ void encoderSetMinutes(int minutes) {
     _duration_minutes = minutes;
 }
 
-
 // ------------------------------------------------------------
 //  Menu navigation support
 // ------------------------------------------------------------
@@ -92,4 +91,8 @@ int encoderConsumeDelta() {
 
 void encoderResyncMenuDelta() {
     _lastRawCountForMenu = enc.getCount();
+}
+
+long encoderGetRawCount() {
+    return (long)enc.getCount();
 }
