@@ -109,10 +109,3 @@ constexpr uint32_t MIN_CALL_DURATION_GUARD_MS = 10000;
 // rotating, and fire once it has been idle for this long (ms).
 constexpr uint32_t ENCODER_IDLE_MS = 500;
 
-// ------------------------------------------------------------
-//  Auto power-off
-// ------------------------------------------------------------
-
-// Deep sleep after this long without any activity (0 = disabled). The timer is
-// held while a countdown runs, during an emergency, and while a message is being sent.
-constexpr uint32_t AUTO_POWER_OFF_MS = 15UL * 60UL * 1000UL;

@@ -367,7 +367,7 @@ void loop() {
     // ------------------------------------------
 
     // ------------------------------------------------------------
-    //  Auto power-off: deep sleep after AUTO_POWER_OFF_MS without activity.
+    //  Auto power-off: deep sleep after the delay chosen in the settings menu.
     //  The timer is held (restarted every loop) while a countdown is running,
     //  the emergency latch is tripped, a send is waiting for the network, or the
     //  network worker is busy. Idle, paused and menu states all count as inactive.
@@ -375,7 +375,8 @@ void loop() {
     if (_callState == LoopCallState::RUNNING || _emergencyActive || _sendPending || ntfyIsBusy()) {
         lastActivityMs = millis();
     }
-    if (AUTO_POWER_OFF_MS > 0 && (millis() - lastActivityMs) >= AUTO_POWER_OFF_MS) {
+    uint32_t autoOffMs = (uint32_t)settingsGetAutoOffMinutes() * 60000UL;   // 0 = never
+    if (autoOffMs > 0 && (millis() - lastActivityMs) >= autoOffMs) {
         enterDeepSleep("Inactivity timeout");
     }
 
