@@ -97,6 +97,11 @@ constexpr int NTFY_MIN_DELAY_SEC = 10;
 // same instant is the handshake that used to fail, so wait it out.
 constexpr uint32_t NTFY_READY_ACK_SETTLE_MS = 1500;
 
+// A reminder cancellation that failed is retried at this interval, and an
+// emergency alert that failed is sent again after this delay.
+constexpr uint32_t NTFY_CANCEL_RETRY_MS    = 10000;
+constexpr uint32_t NTFY_EMERGENCY_RETRY_MS = 5000;
+
 // ------------------------------------------------------------
 //  Miscellaneous
 // ------------------------------------------------------------

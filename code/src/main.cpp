@@ -55,6 +55,15 @@ void setup() {
 static void enterDeepSleep(const char* reason) {
     LOG_INFO("MAIN", "%s, initiating shutdown sequence...", reason);
 
+    // Give a message or a reminder cancellation in progress a chance to finish.
+    uint32_t networkWaitStartMs = millis();
+    while ((ntfyIsBusy() || ntfyHasPendingCancel()) && (millis() - networkWaitStartMs) < 15000) {
+        delay(10);
+    }
+    if (ntfyHasPendingCancel()) {
+        LOG_WARN("MAIN", "Reminder not cancelled, it may still ring");
+    }
+
     // Persist counters and settings before power-down.
     statsFlush();
     settingsSave();
@@ -150,6 +159,8 @@ void loop() {
     static bool _forceMainRedraw = false;
     static bool _forceInfoRedraw = false;
     bool emergencyRaw = buttonEmergencyActive();
+    static NtfyEmergencyStatus _shownEmergencyStatus = NtfyEmergencyStatus::SENDING;
+    static uint32_t _emergencyFailedMs = 0;
 
     if (emergencyRaw && !_emergencyActive) {
         // Rising edge: switch just tripped -> enter emergency mode
@@ -161,9 +172,10 @@ void loop() {
         _sendPending = false;
 
         digitalWrite(PIN_LED_BTN, LOW);
-        screenInfoUpdateEmergency();
         ntfySendEmergencyMessage(current_hour, current_minute);
         ntfyCancelReadyMessage();
+        _shownEmergencyStatus = NtfyEmergencyStatus::SENDING;
+        screenInfoUpdateEmergency("ENVOI");
 
     } else if (!emergencyRaw && _emergencyActive) {
         // Falling edge: switch was reset back to its rest position
@@ -174,6 +186,23 @@ void loop() {
         char timeStr[6];
         snprintf(timeStr, sizeof(timeStr), "%02d:%02d", current_hour, current_minute);
         setLastAction(LastAction::URGENT, timeStr);
+    }
+
+    // Show the real outcome of the alert, and send it again while it fails
+    // and the switch is still tripped.
+    if (_emergencyActive) {
+        NtfyEmergencyStatus status = ntfyGetEmergencyStatus();
+        if (status != _shownEmergencyStatus) {
+            _shownEmergencyStatus = status;
+            if (status == NtfyEmergencyStatus::FAILED) _emergencyFailedMs = millis();
+            screenInfoUpdateEmergency(status == NtfyEmergencyStatus::SENT   ? "ENVOYÉ"
+                                    : status == NtfyEmergencyStatus::FAILED ? "ECHEC"
+                                                                            : "ENVOI");
+        }
+        if (status == NtfyEmergencyStatus::FAILED
+            && millis() - _emergencyFailedMs >= NTFY_EMERGENCY_RETRY_MS) {
+            ntfySendEmergencyMessage(current_hour, current_minute);
+        }
     }
 
     int wheelDuration = encoderDuration;
@@ -372,7 +401,8 @@ void loop() {
     //  the emergency latch is tripped, a send is waiting for the network, or the
     //  network worker is busy. Idle, paused and menu states all count as inactive.
     // ------------------------------------------------------------
-    if (_callState == LoopCallState::RUNNING || _emergencyActive || _sendPending || ntfyIsBusy()) {
+    if (_callState == LoopCallState::RUNNING || _emergencyActive || _sendPending || ntfyIsBusy()
+        || ntfyHasPendingCancel()) {
         lastActivityMs = millis();
     }
     uint32_t autoOffMs = (uint32_t)settingsGetAutoOffMinutes() * 60000UL;   // 0 = never
