@@ -186,7 +186,7 @@ static bool _doScheduleReadyMessage(int durationMinutes) {
     LOG_INFO("NTFY", "Scheduling ready reminder in %d s", delaySec);
     // Set before the request: a timed-out publish may still have reached ntfy.
     _reminderDueMs = millis() + (uint32_t)delaySec * 1000UL;
-    int code = _ntfyRequest("POST", url, "On mange maintenant.",
+    int code = _ntfyRequest("POST", url, "[AUTO] Fin du timer, on mange maintenant.",
                             "PingBox", "high", actions.c_str(), delayHeader, "pingbox-ready", response);
     if (code != 200) {
         _setServerStatus(NtfyServerStatus::ERROR);
