@@ -38,6 +38,13 @@ static std::atomic<int> _serverStatus{(int)NtfyServerStatus::PAUSED};
 // True while the worker is executing a request (written by the worker, read by the UI thread).
 static std::atomic<bool> _workerBusy{false};
 
+static std::atomic<int>  _emergencyStatus{(int)NtfyEmergencyStatus::SENDING};
+
+// True when a reminder may still be armed on ntfy although it should not.
+static std::atomic<bool> _cancelOwed{false};
+static uint32_t _reminderDueMs       = 0;   // worker only: when the armed reminder fires
+static uint32_t _lastCancelAttemptMs = 0;   // worker only
+
 static void _setServerStatus(NtfyServerStatus s) {
     _serverStatus.store((int)s, std::memory_order_relaxed);
 }
@@ -149,6 +156,14 @@ static bool _cancelRequestedNow() {
     return cancel;
 }
 
+static bool _emergencyQueued() {
+    bool queued = false;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    queued = _shared.sendRequested && _shared.sendIsEmergency;
+    xSemaphoreGive(_mutex);
+    return queued;
+}
+
 // Arms the meal reminder on ntfy itself. Delay matches the local
 // countdown, which expires on the minute boundary rather than after
 // an exact number of seconds.
@@ -169,6 +184,8 @@ static bool _doScheduleReadyMessage(int durationMinutes) {
     String response;
 
     LOG_INFO("NTFY", "Scheduling ready reminder in %d s", delaySec);
+    // Set before the request: a timed-out publish may still have reached ntfy.
+    _reminderDueMs = millis() + (uint32_t)delaySec * 1000UL;
     int code = _ntfyRequest("POST", url, "On mange maintenant.",
                             "PingBox", "high", actions.c_str(), delayHeader, "pingbox-ready", response);
     if (code != 200) {
@@ -177,6 +194,7 @@ static bool _doScheduleReadyMessage(int durationMinutes) {
         return false;
     }
 
+    _cancelOwed.store(false);   // the new reminder replaced any older one
     _setServerStatus(NtfyServerStatus::OK);
     LOG_OK("NTFY", "Ready reminder scheduled: %.120s", response.c_str());
     return true;
@@ -196,6 +214,19 @@ static bool _doCancelReadyMessage() {
     }
     LOG_OK("NTFY", "Ready reminder cancelled (HTTP %d)", code);
     return true;
+}
+
+// Cancels the reminder, with one quick retry. On failure the cancellation stays
+// owed and the worker tries again later.
+static void _cancelReadyWithRetry() {
+    bool done = _doCancelReadyMessage();
+    if (!done) {
+        LOG_WARN("NTFY", "Ready cancel failed, retrying once");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        done = _doCancelReadyMessage();
+    }
+    _cancelOwed.store(!done);
+    _lastCancelAttemptMs = millis();
 }
 
 // ------------------------------------------------------------
@@ -312,6 +343,12 @@ static void _ntfyTask(void*) {
         bool doArmExtend = false;
         bool doArmOpen = false;
 
+        // Once the reminder has fired there is nothing left to cancel.
+        if (_cancelOwed.load() && (int32_t)(millis() - _reminderDueMs) >= 0) {
+            LOG_WARN("NTFY", "Reminder time has passed, giving up on cancelling it");
+            _cancelOwed.store(false);
+        }
+
         xSemaphoreTake(_mutex, portMAX_DELAY);
         stateSnapshot = _shared.state;
         if (_shared.sendRequested) {
@@ -325,6 +362,8 @@ static void _ntfyTask(void*) {
         } else if (_shared.cancelReadyRequested) {
             doCancel = true;
             _shared.cancelReadyRequested = false;
+        } else if (_cancelOwed.load() && millis() - _lastCancelAttemptMs >= NTFY_CANCEL_RETRY_MS) {
+            doCancel = true;
         } else if (_shared.armAckRequested) {
             // Already listening: just extend the window, no new handshake.
             // Otherwise wait out the minute-tick redraw before connecting.
@@ -350,13 +389,14 @@ static void _ntfyTask(void*) {
             vTaskDelay(pdMS_TO_TICKS(300));
 
             if (isEmergency) {
-                _doSendEmergencyMessage();
-                vTaskDelay(pdMS_TO_TICKS(300));
-                if (!_doCancelReadyMessage()) {
-                    LOG_WARN("NTFY", "Ready cancel failed, retrying once");
-                    vTaskDelay(pdMS_TO_TICKS(2000));
-                    _doCancelReadyMessage();
+                bool delivered = _doSendEmergencyMessage();
+                // A newer alert may be queued already: its own result counts.
+                if (!_emergencyQueued()) {
+                    _emergencyStatus.store((int)(delivered ? NtfyEmergencyStatus::SENT
+                                                           : NtfyEmergencyStatus::FAILED));
                 }
+                vTaskDelay(pdMS_TO_TICKS(300));
+                _cancelReadyWithRetry();
                 xSemaphoreTake(_mutex, portMAX_DELAY);
                 _shared.cancelReadyRequested = false;
                 _shared.armAckRequested = false;
@@ -364,7 +404,7 @@ static void _ntfyTask(void*) {
                 xSemaphoreGive(_mutex);
             } else {
                 bool sent = _doSendCallMessage(duration, hour, minute, isUpdate);
-                if (!sent) {
+                if (!sent && !_emergencyQueued()) {
                     LOG_WARN("NTFY", "Send failed, retrying once after a short delay");
                     vTaskDelay(pdMS_TO_TICKS(2000));
                     sent = _doSendCallMessage(duration, hour, minute, isUpdate);
@@ -379,14 +419,21 @@ static void _ntfyTask(void*) {
                 // Schedule only after the announcement itself succeeded, and
                 // only if the user did not pause while this send was in flight.
                 // The sequence id makes a retry a replace, not a second message.
-                if (sent && duration >= 1 && !_cancelRequestedNow()) {
+                if (sent && duration >= 1 && !_cancelRequestedNow() && !_emergencyQueued()) {
                     vTaskDelay(pdMS_TO_TICKS(300));
-                    if (!_doScheduleReadyMessage(duration)) {
+                    bool scheduled = _doScheduleReadyMessage(duration);
+                    if (!scheduled) {
                         LOG_WARN("NTFY", "Ready schedule failed, retrying once");
                         vTaskDelay(pdMS_TO_TICKS(2000));
-                        if (!_cancelRequestedNow()) {
-                            _doScheduleReadyMessage(duration);
+                        if (!_cancelRequestedNow() && !_emergencyQueued()) {
+                            scheduled = _doScheduleReadyMessage(duration);
                         }
+                    }
+                    // An update that could not be scheduled leaves the old
+                    // reminder armed with the wrong time: cancel it.
+                    if (!scheduled && isUpdate) {
+                        _cancelOwed.store(true);
+                        _lastCancelAttemptMs = millis();
                     }
                 }
 
@@ -395,11 +442,7 @@ static void _ntfyTask(void*) {
                     // the ack stream opens: a later cancel would close it
                     // and handshake again immediately.
                     vTaskDelay(pdMS_TO_TICKS(300));
-                    if (!_doCancelReadyMessage()) {
-                        LOG_WARN("NTFY", "Ready cancel failed, retrying once");
-                        vTaskDelay(pdMS_TO_TICKS(2000));
-                        _doCancelReadyMessage();
-                    }
+                    _cancelReadyWithRetry();
                 }
                 if (duration < 1 && sent) {
                     xSemaphoreTake(_mutex, portMAX_DELAY);
@@ -408,7 +451,7 @@ static void _ntfyTask(void*) {
                 }
 
                 xSemaphoreTake(_mutex, portMAX_DELAY);
-                if (sent) {
+                if (sent && !_emergencyQueued()) {
                     _shared.state = NtfyState::WAITING_ACK;
                 } else {
                     LOG_ERROR("NTFY", "Retry also failed, giving up on this send");
@@ -427,11 +470,7 @@ static void _ntfyTask(void*) {
 
             _ackStreamClose();
             vTaskDelay(pdMS_TO_TICKS(300));
-            if (!_doCancelReadyMessage()) {
-                LOG_WARN("NTFY", "Ready cancel failed, retrying once");
-                vTaskDelay(pdMS_TO_TICKS(2000));
-                _doCancelReadyMessage();
-            }
+            _cancelReadyWithRetry();
 
             // Pause must not drop a "Compris" that arrives afterwards.
             if (stillWaiting && (millis() - _pendingSinceMs <= NTFY_ACK_TIMEOUT_MS)) {
@@ -514,21 +553,17 @@ bool ntfySendCallMessage(int duration_minutes, int current_hour, int current_min
 }
 
 bool ntfySendEmergencyMessage(int current_hour, int current_minute) {
-    bool accepted = false;
+    // Always accepted: an emergency replaces any call still waiting in the queue.
     xSemaphoreTake(_mutex, portMAX_DELAY);
-    if (!_shared.sendRequested) {
-        _shared.sendRequested       = true;
-        _shared.sendDurationMinutes = 0;
-        _shared.sendHour            = current_hour;
-        _shared.sendMinute          = current_minute;
-        _shared.sendIsUpdate        = false;
-        _shared.sendIsEmergency     = true;
-        accepted = true;
-    }
+    _shared.sendRequested       = true;
+    _shared.sendDurationMinutes = 0;
+    _shared.sendHour            = current_hour;
+    _shared.sendMinute          = current_minute;
+    _shared.sendIsUpdate        = false;
+    _shared.sendIsEmergency     = true;
+    _emergencyStatus.store((int)NtfyEmergencyStatus::SENDING);
     xSemaphoreGive(_mutex);
-
-    if (!accepted) LOG_WARN("NTFY", "Emergency send rejected, a send is already queued");
-    return accepted;
+    return true;
 }
 
 void ntfyCancelReadyMessage() {
@@ -565,4 +600,16 @@ bool ntfyIsBusy() {
     queued = _shared.sendRequested || _shared.cancelReadyRequested || _shared.armAckRequested;
     xSemaphoreGive(_mutex);
     return queued || _workerBusy.load(std::memory_order_relaxed);
+}
+
+NtfyEmergencyStatus ntfyGetEmergencyStatus() {
+    return (NtfyEmergencyStatus)_emergencyStatus.load();
+}
+
+bool ntfyHasPendingCancel() {
+    bool queued = false;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    queued = _shared.cancelReadyRequested;
+    xSemaphoreGive(_mutex);
+    return queued || _cancelOwed.load();
 }

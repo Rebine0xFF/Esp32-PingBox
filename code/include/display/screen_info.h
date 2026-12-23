@@ -8,7 +8,7 @@
 
 void screenInfoInit();
 void screenInfoUpdate();
-void screenInfoUpdateEmergency();
+void screenInfoUpdateEmergency(const char* status);
 void screenInfoUpdateMenu(const char* categoryName, bool waitingForSelection);
 void screenInfoUpdateMenuContent(const MenuContent& content);
 void screenInfoSleep();

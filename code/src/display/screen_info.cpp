@@ -30,7 +30,7 @@ void screenInfoSetContrast(uint8_t value) {
     display.setContrast(value);
 }
 
-void screenInfoUpdateEmergency() {
+void screenInfoUpdateEmergency(const char* status) {
     display.clearBuffer();
 
     // [BEGIN lopaka generated]
@@ -40,7 +40,7 @@ void screenInfoUpdateEmergency() {
     display.setBitmapMode(1);
     // string 1
     display.setFont(u8g2_font_profont22_tf);
-    display.drawUTF8(5, 58, "ENVOYÉ");
+    display.drawUTF8(5, 58, status);
     // WarningDolphinFlip
     display.drawXBMP(83, 22, 45, 42, image_WarningDolphinFlip_bits);
     // Warning

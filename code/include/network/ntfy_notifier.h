@@ -12,6 +12,7 @@
 // ============================================================
 
 enum class NtfyServerStatus { PAUSED, OK, ERROR };
+enum class NtfyEmergencyStatus { SENDING, SENT, FAILED };
 
 void ntfyNotifierInit();
 
@@ -41,3 +42,9 @@ NtfyServerStatus ntfyGetServerStatus();
 // True while the background worker is running a network operation, or has
 // one queued. Used to avoid flash writes (NVS) during network activity.
 bool ntfyIsBusy();
+
+// Outcome of the latest emergency alert.
+NtfyEmergencyStatus ntfyGetEmergencyStatus();
+
+// True while a reminder cancellation is queued or still has to be retried.
+bool ntfyHasPendingCancel();
