@@ -12,7 +12,7 @@ static MenuState _state = MenuState::OFF;
 static int _selectedIndex = 0;
 
 static const char* _categoryNames[(int)MenuCategory::COUNT] = {
-    "Affichage",
+    "Reglages",
     "Statistiques",
     "Servo (test)",
     "Systeme",
@@ -26,7 +26,9 @@ static uint32_t _encSwDownSinceMs  = 0;
 static bool     _longPressConsumed = false;
 
 // Category-specific state
-static int  _displayRow  = 0;       // 0 = main screen, 1 = info screen
+static int  _displayRow  = 0;       // 0 = main contrast, 1 = info contrast, 2 = auto power-off
+static constexpr int DISPLAY_ROW_AUTO_OFF = 2;
+static constexpr int DISPLAY_ROW_COUNT    = 3;
 static int  _resetChoice = 0;       // 0 = cancel, 1 = confirm
 static bool _resetDone   = false;
 static int  _statsPage      = 0;        // statistics page, 0-based
@@ -157,11 +159,15 @@ static void _handleCategoryInput(EncClickEvent click) {
     switch (_state) {
         case MenuState::DISPLAY_SETTINGS: {
             if (steps != 0) {
-                ScreenId id = (_displayRow == 0) ? ScreenId::MAIN : ScreenId::INFO;
-                settingsSetContrastLevel(id, settingsGetContrastLevel(id) + steps);
+                if (_displayRow == DISPLAY_ROW_AUTO_OFF) {
+                    settingsStepAutoOff(steps);
+                } else {
+                    ScreenId id = (_displayRow == 0) ? ScreenId::MAIN : ScreenId::INFO;
+                    settingsSetContrastLevel(id, settingsGetContrastLevel(id) + steps);
+                }
             }
             if (click == EncClickEvent::SHORT_CLICK) {
-                _displayRow = (_displayRow + 1) % 2;
+                _displayRow = (_displayRow + 1) % DISPLAY_ROW_COUNT;
             }
             break;
         }

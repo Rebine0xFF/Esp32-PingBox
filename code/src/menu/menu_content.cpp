@@ -90,7 +90,7 @@ static void _buildNetworkDiag(MenuContent& out) {
 }
 
 static void _buildDisplaySettings(MenuContent& out) {
-    out.title = "Affichage";
+    out.title = "Reglages";
     out.hint  = "Molette: regler  Clic: ligne";
 
     int row = menuGetDisplayRow();
@@ -99,6 +99,16 @@ static void _buildDisplaySettings(MenuContent& out) {
                    (uint8_t)settingsGetContrastLevel(ScreenId::MAIN), "Principal");
     _addStyledLine(out, row == 1 ? MenuLineStyle::BAR_HIGHLIGHT : MenuLineStyle::BAR,
                    (uint8_t)settingsGetContrastLevel(ScreenId::INFO), "Info");
+
+    char autoOff[8];
+    int autoOffMinutes = settingsGetAutoOffMinutes();
+    if (autoOffMinutes == 0) {
+        snprintf(autoOff, sizeof(autoOff), "jamais");
+    } else {
+        snprintf(autoOff, sizeof(autoOff), "%d min", autoOffMinutes);
+    }
+    _addStyledLine(out, row == 2 ? MenuLineStyle::HIGHLIGHT : MenuLineStyle::TEXT, 0,
+                   "%-15s%9s", "Extinction auto", autoOff);
 }
 
 static void _buildStatistics(MenuContent& out) {

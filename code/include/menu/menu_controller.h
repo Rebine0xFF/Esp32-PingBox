@@ -42,7 +42,7 @@ const char* menuGetCategoryName(int index);
 int menuGetSelectedIndex();           // cursor position in the category list (0..COUNT-1)
 
 // --- Category-specific state, used by the content builders ---
-int  menuGetDisplayRow();     // display settings: 0 = main screen, 1 = info screen
+int  menuGetDisplayRow();     // settings: 0 = main contrast, 1 = info contrast, 2 = auto power-off
 int  menuGetResetChoice();    // reset confirmation: 0 = cancel, 1 = confirm
 bool menuIsResetDone();       // reset confirmation: statistics were just erased
 
