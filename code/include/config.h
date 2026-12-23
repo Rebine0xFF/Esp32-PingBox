@@ -48,6 +48,10 @@
 constexpr int SERVO_POS_IN    = 20;
 constexpr int SERVO_POS_OUT   = 160;
 
+// True when the servo is mounted mirrored. Applied to the output signal only,
+// so IN/OUT stay logical positions and IN must remain lower than OUT.
+constexpr bool SERVO_REVERSED = true;
+
 // Pulse widths mapped to 0 and 180 "virtual" degrees. Kept narrower than
 // the SG90 datasheet range on purpose, to stay clear of the mechanical stops.
 constexpr int SERVO_PULSE_MIN_US = 800;

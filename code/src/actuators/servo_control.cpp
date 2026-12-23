@@ -29,6 +29,9 @@ static void _writeAngle(int degrees) {
     if (degrees < 0)   degrees = 0;
     if (degrees > 180) degrees = 180;
 
+    // Mirror the logical angle for a reversed mounting.
+    if (SERVO_REVERSED) degrees = 180 - degrees;
+
     // Map degrees (0-180) to a pulse width, then to a 16-bit LEDC duty
     // for the 20 ms servo period.
     uint32_t pulseUs = SERVO_PULSE_MIN_US
