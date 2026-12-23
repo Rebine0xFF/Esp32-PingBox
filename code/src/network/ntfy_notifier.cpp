@@ -451,7 +451,8 @@ static void _ntfyTask(void*) {
                 }
 
                 xSemaphoreTake(_mutex, portMAX_DELAY);
-                if (sent && !_emergencyQueued()) {
+                // Never call _emergencyQueued() here: it takes _mutex again and deadlocks.
+                if (sent) {
                     _shared.state = NtfyState::WAITING_ACK;
                 } else {
                     LOG_ERROR("NTFY", "Retry also failed, giving up on this send");
@@ -459,7 +460,7 @@ static void _ntfyTask(void*) {
                 }
                 xSemaphoreGive(_mutex);
 
-                if (sent) {
+                if (sent && !_emergencyQueued()) {
                     _pendingSinceMs = millis();
                     _lastAckConnectAttemptMs = millis();
                     _ackStreamOpenConnection();
