@@ -33,24 +33,26 @@ period   = 2.0
 duration = 8
 
 [events.update]      # the time changed after a pause
-effect   = "flash"
-colors   = ["#FF8000", "#000000"]
-period   = 0.8
+effect   = "pulse"
+color    = "#FF8000"
+period   = 2.0
 duration = 5
 
 [events.now]         # "We eat right now"
 effect   = "flash"
-colors   = ["#00FF40", "#000000"]
-period   = 0.5
-duration = 10
+colors   = ["#1eff00", "#000000"]
+period   = 1.0
+duration = 8
 
 [events.ready]       # the countdown is over: "We eat now"
-effect   = "rainbow"
-period   = 3.0
-duration = 15
+effect   = "flash"
+colors   = ["#bbff00", "#000000"]
+period   = 1.5
+duration = 8
+brightness = 0.2
 
 [events.urgent]      # emergency switch
 effect   = "flash"
 colors   = ["#FF0000", "#FFFFFF"]
-period   = 0.3
-duration = 30
+period   = 0.7
+duration = 10
